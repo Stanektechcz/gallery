@@ -200,6 +200,19 @@ fi
 echo "== PHP =="
 echo "$PHP ($(popis_php "$PHP"))"
 
+# Příkazy načítá i package:discover. Chybný namespace (např. UTF-8 BOM)
+# by tak shodil úplně každý příkaz Artisan včetně přechodu do údržby.
+over_prikazy() {
+    local vysledek
+    if ! vysledek=$("$PHP" -n -l app/Console/Commands/*.php app/Services/Planning/*.php 2>&1); then
+        echo "$vysledek" >&2
+        echo "Zkontrolujte syntaxi a uložení chybného souboru v UTF-8 bez BOM." >&2
+        return 1
+    fi
+}
+KROK="syntaxe příkazů před údržbou"
+over_prikazy
+
 # ——— údržba ———
 #
 # Nasazení začíná tím, že aplikace přestane brát návštěvníky — **dřív než
@@ -239,6 +252,8 @@ echo
 echo "== Stahuji kód a assety =="
 KROK="git pull"
 git pull --ff-only
+KROK="syntaxe příkazů po aktualizaci"
+over_prikazy
 
 # ——— závislosti ———
 #

@@ -3,6 +3,8 @@
 namespace App\Services\Planning;
 
 use App\Models\GallerySpace;
+use App\Support\Cas;
+use Illuminate\Support\Facades\DB;
 
 class AutomationRegistryService
 {
@@ -27,7 +29,7 @@ class AutomationRegistryService
 
     public function items(GallerySpace $space): array
     {
-        return array_map(fn (string $key) => $this->item($space, $key), array_keys($this->definitions()));
+        return array_map(fn (string $key) => $this->item($space, $key), $this->definitions());
     }
 
     public function item(GallerySpace $space, string $key = self::AUTO_COMPLETE_ELAPSED): array
@@ -48,18 +50,27 @@ class AutomationRegistryService
 
     public function setEnabled(GallerySpace $space, string $key, bool $enabled): void
     {
-        $this->definition($key);
-        $settings = $space->settings ?? [];
-        $settings['automation_registry'][$key] = array_merge((array) ($settings['automation_registry'][$key] ?? []), ['enabled' => $enabled]);
-        $space->update(['settings' => $settings]);
+        $this->updateState($space, $key, ['enabled' => $enabled]);
     }
 
     public function markRan(GallerySpace $space, string $key = self::AUTO_COMPLETE_ELAPSED): void
     {
+        $this->updateState($space, $key, ['last_run_at' => Cas::ted()->toIso8601String()]);
+    }
+
+    private function updateState(GallerySpace $space, string $key, array $changes): void
+    {
         $this->definition($key);
-        $settings = $space->settings ?? [];
-        $settings['automation_registry'][$key] = array_merge((array) ($settings['automation_registry'][$key] ?? []), ['last_run_at' => now('Europe/Prague')->toIso8601String()]);
-        $space->update(['settings' => $settings]);
+        // A scheduled run and a toggle can overlap. Merge against the latest settings.
+        $space->settings = DB::transaction(function () use ($space, $key, $changes) {
+            $current = GallerySpace::query()->lockForUpdate()->findOrFail($space->id);
+            $settings = $current->settings ?? [];
+            $settings['automation_registry'][$key] = array_replace((array) ($settings['automation_registry'][$key] ?? []), $changes);
+            $current->update(['settings' => $settings]);
+
+            return $settings;
+        });
+        $space->syncOriginalAttribute('settings');
     }
 
     private function definitions(): array

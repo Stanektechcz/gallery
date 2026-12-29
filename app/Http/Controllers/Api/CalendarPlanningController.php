@@ -13,6 +13,7 @@ use App\Models\MediaItem;
 use App\Models\Place;
 use App\Models\User;
 use App\Notifications\GalleryNotification;
+use App\Services\Auth\PristupDoGalerie;
 use App\Services\Memories\MemoryEveningService;
 use App\Services\Planning\CalendarEventCreationService;
 use App\Services\Planning\CalendarEventLifecycleService;
@@ -51,6 +52,7 @@ class CalendarPlanningController extends Controller
     public function __construct(
         private readonly CalendarEventTripService $tripService,
         private readonly CalendarEventCreationService $eventCreation,
+        private readonly PristupDoGalerie $access,
         private readonly CalendarEventLifecycleService $eventLifecycle,
         private readonly CzechPublicHolidayService $holidayService,
         private readonly PersonalCelebrationService $personalCelebrationService,
@@ -78,7 +80,8 @@ class CalendarPlanningController extends Controller
         // couple's own history from the calendar. Only cancelled events stay hidden.
         $events = $this->visibleEvents($user)->whereNotIn('status', ['cancelled'])
             ->where('starts_at', '<=', $to)
-            ->where(fn (Builder $q) => $q->whereNull('ends_at')->where('starts_at', '>=', $from)->orWhere('ends_at', '>=', $from))
+            ->where(fn (Builder $q) => $q->whereNull('ends_at')->where('starts_at', '>=', $from)
+                ->orWhere('ends_at', '>=', $from)->orWhereNotNull('recurrence_rule->frequency'))
             ->withCount(['tasks as open_tasks_count' => fn (Builder $q) => $q->whereNull('completed_at')])
             ->orderBy('starts_at')->get();
         // The warning is advisory only; it never blocks a shared plan or changes dates.
@@ -99,11 +102,13 @@ class CalendarPlanningController extends Controller
         $milestones = DB::table('relationship_milestones')
             ->whereIn('gallery_space_id', $this->spaceIds($user))
             ->where(fn ($query) => $query->where('visibility', 'shared')->orWhere('created_by', $user->id))
-            ->get(['uuid', 'title', 'icon', 'occurred_on', 'gallery_space_id', 'kind', 'person_name', 'relationship', 'is_highlighted'])
+            ->whereNotNull('occurred_on')
+            ->get(['uuid', 'title', 'icon', 'occurred_on', 'gallery_space_id', 'kind', 'person_name', 'relationship', 'is_highlighted', 'remind_annually'])
             ->flatMap(function ($milestone) use ($from, $to) {
                 $occurrences = [];
-                for ($year = $from->year; $year <= $to->year; $year++) {
-                    $original = Carbon::parse($milestone->occurred_on);
+                $original = Carbon::parse($milestone->occurred_on);
+                $lastYear = $milestone->remind_annually ? $to->year : min($to->year, $original->year);
+                for ($year = max($from->year, $original->year); $year <= $lastYear; $year++) {
                     $date = Carbon::create($year, $original->month, min($original->day, Carbon::create($year, $original->month, 1)->daysInMonth))->toDateString();
                     if ($date >= $from->toDateString() && $date <= $to->toDateString()) {
                         $occurrences[] = [
@@ -128,7 +133,7 @@ class CalendarPlanningController extends Controller
             'holidays' => $this->holidayService->between($from, $to),
             'holiday_opportunities' => $this->holidayService->opportunities($from, $to),
             'name_days' => $this->personalCelebrationService->between($from, $to),
-            'spaces' => $user->gallerySpaces()->select('gallery_spaces.id', 'name')->get(),
+            'spaces' => $user->gallerySpaces()->whereIn('gallery_spaces.id', $this->spaceIds($user))->select('gallery_spaces.id', 'name')->get(),
             'trips' => DB::table('trips')->whereIn('gallery_space_id', $this->spaceIds($user))
                 ->orderBy('start_date')->get(['id', 'gallery_space_id', 'name', 'start_date', 'end_date', 'budget', 'currency']),
         ]);
@@ -224,11 +229,17 @@ class CalendarPlanningController extends Controller
         }
         $this->validateTripAndAlbum($data, $space->id);
 
-        $event = $this->eventCreation->create($space, $user, $data, [$user->id]);
-        $this->syncTripSchedule($event);
-        $event->participants()->syncWithoutDetaching([$user->id => ['role' => 'owner', 'response' => 'accepted']]);
-        $this->syncParticipants($event, $data['participant_ids'] ?? [], $user);
-        $this->syncReminders($event, $data['reminders'] ?? [], $user);
+        // Ověřit pozvané před zápisem, aby po odmítnutí nezůstala částečná akce.
+        $participants = array_unique($data['participant_ids'] ?? []);
+        $allowed = $this->access->dvojice($space)->pluck('id')->all();
+        abort_if(array_diff($participants, $allowed), 422, 'Účastníci musí patřit do aktivní dvojice.');
+        $event = DB::transaction(function () use ($space, $user, $data, $participants) {
+            $event = $this->eventCreation->create($space, $user, $data, $participants);
+            $this->syncTripSchedule($event);
+            $this->syncReminders($event, $data['reminders'] ?? [], $user);
+
+            return $event;
+        });
         $this->notifyParticipants($event, $user, 'calendar.created', "Nová akce: {$event->title}");
         if ($createTrip && ! $event->trip_id) {
             $this->tripService->createFromEvent($event, $user->id);
@@ -255,7 +266,7 @@ class CalendarPlanningController extends Controller
             ->first(fn (array $item) => $item['start_date'] === $start->toDateString() && $item['end_date'] === $end->toDateString());
         abort_unless($opportunity, 422, 'Vybraný termín neodpovídá aktuální nabídce českého svátečního volna.');
 
-        $existing = CalendarEvent::where('gallery_space_id', $space->id)
+        $existing = $this->visibleEvents($user)->where('gallery_space_id', $space->id)
             ->where('metadata->holiday_opportunity_id', $opportunity['id'])
             ->first();
         if ($existing) {
@@ -286,7 +297,7 @@ class CalendarPlanningController extends Controller
                 ],
             ]);
 
-            $memberIds = $space->members()->pluck('users.id')->map(fn ($id) => (int) $id)->push($user->id)->unique();
+            $memberIds = $this->eventCreation->coupleMemberIds($space, $user);
             foreach ($memberIds as $memberId) {
                 $isOwner = (int) $memberId === (int) $user->id;
                 $event->participants()->syncWithoutDetaching([
@@ -383,7 +394,15 @@ class CalendarPlanningController extends Controller
         if ($event->status === 'completed' && in_array($data['status'] ?? null, ['planned', 'confirmed'], true)) {
             $metadata = array_merge(is_array($event->metadata) ? $event->metadata : [], $data['metadata'] ?? []);
             unset($metadata['auto_completed_at'], $metadata['auto_completed_reason']);
+            $start = $data['starts_at'] ?? $event->starts_at;
+            $end = array_key_exists('ends_at', $data) ? $data['ends_at'] : $event->ends_at;
+            if (! $request->has('metadata.keep_open_after_end')) {
+                $metadata['keep_open_after_end'] = Carbon::parse($end ?? $start)->lt(Cas::dnes());
+            }
             $data['metadata'] = $metadata;
+        } elseif (isset($data['starts_at']) && Carbon::parse($data['starts_at'])->gte(Cas::dnes())
+            && ! empty($event->metadata['keep_open_after_end']) && ! $request->has('metadata.keep_open_after_end')) {
+            $data['metadata'] = array_diff_key($data['metadata'] ?? $event->metadata, ['keep_open_after_end' => true]);
         }
         $spaceId = (int) ($data['gallery_space_id'] ?? $event->gallery_space_id);
         $this->ownedSpace($user, $spaceId);
@@ -444,7 +463,7 @@ class CalendarPlanningController extends Controller
 
         if ($event->created_by !== $user->id) {
             $labels = ['accepted' => 'potvrdil/a účast', 'tentative' => 'označil/a účast jako možná', 'declined' => 'odmítl/a účast'];
-            $event->creator?->notify(new GalleryNotification('calendar.response', "{$user->name} {$labels[$data['response']]}: {$event->title}", TrasyPrototypu::url('calendar'), '📅'));
+            $this->access->dvojice($event->space)->firstWhere('id', $event->created_by)?->notify(new GalleryNotification('calendar.response', "{$user->name} {$labels[$data['response']]}: {$event->title}", TrasyPrototypu::url('calendar'), '📅'));
         }
 
         return response()->json($this->eventPayload($event->fresh(), $user));
@@ -673,7 +692,7 @@ class CalendarPlanningController extends Controller
         $this->ensureCanEdit($source, $request->user());
         $data = $request->validate(['starts_at' => 'required|date|after:now', 'reminder_minutes' => 'nullable|integer|min:0|max:525600', 'title' => 'nullable|string|max:160']);
         $startsAt = Carbon::parse($data['starts_at']);
-        $existing = CalendarEvent::where('gallery_space_id', $source->gallery_space_id)
+        $existing = $this->visibleEvents($request->user())->where('gallery_space_id', $source->gallery_space_id)
             ->where('starts_at', $startsAt)->where('metadata->source_event_uuid', $source->uuid)->first();
         if ($existing) {
             return response()->json($this->eventPayload($existing, $request->user()));
@@ -682,9 +701,10 @@ class CalendarPlanningController extends Controller
         $reflection = Schema::hasTable('calendar_event_reflections')
             ? DB::table('calendar_event_reflections')->where('calendar_event_id', $source->id)->first() : null;
         $metadata = ['kind' => 'event_revisit', 'source_event_uuid' => $source->uuid];
-        $members = $source->participants()->pluck('users.id')->all();
+        $pair = $this->access->dvojice($source->space)->pluck('id');
+        $members = $source->participants()->whereIn('users.id', $pair)->pluck('users.id')->all();
         if (! $members) {
-            $members = DB::table('gallery_space_user')->where('gallery_space_id', $source->gallery_space_id)->pluck('user_id')->all();
+            $members = $source->is_private ? [$request->user()->id] : $pair->all();
         }
         $event = $this->eventCreation->create($source->space, $request->user(), [
             'title' => $data['title'] ?? "Znovu spolu: {$source->title}",
@@ -692,13 +712,13 @@ class CalendarPlanningController extends Controller
             'type' => $source->type === 'trip' ? 'outing' : $source->type,
             'status' => 'planned',
             'starts_at' => $startsAt,
-            'ends_at' => $startsAt->copy()->addSeconds(($source->ends_at ?? $source->starts_at)->diffInSeconds($source->starts_at) ?: 7200),
+            'ends_at' => $startsAt->copy()->addSeconds(max(0, $source->starts_at->diffInSeconds($source->ends_at ?? $source->starts_at)) ?: 7200),
             'timezone' => $source->timezone ?: 'Europe/Prague',
             'place_name' => $source->place_name,
             'latitude' => $source->latitude,
             'longitude' => $source->longitude,
             'color' => $source->color ?: '#ec4899',
-            'is_private' => false,
+            'is_private' => $source->is_private,
             'metadata' => $metadata,
         ], $members);
         // `starts_at` přichází z `datetime-local` bez pásma a ukládá se podle pražských
@@ -984,7 +1004,8 @@ class CalendarPlanningController extends Controller
             'expenses' => $expenses,
             'shared_expenses' => $sharedExpenses,
             'totals' => ['planned' => (float) ($totals['planned'] ?? 0), 'actual' => (float) ($totals['actual'] ?? 0) + (float) $sharedActual, 'budget' => (float) ($trip->budget ?? 0), 'currency' => $trip->currency ?? 'CZK'],
-            'members' => DB::table('gallery_space_user as membership')->join('users', 'users.id', '=', 'membership.user_id')->where('membership.gallery_space_id', $trip->gallery_space_id)->orderBy('users.name')->get(['users.id', 'users.name']),
+            'members' => $this->access->dvojice(GallerySpace::findOrFail($trip->gallery_space_id))
+                ->sortBy('name')->map(fn (User $u) => $u->only(['id', 'name']))->values(),
             'route_variants' => DB::table('trip_route_variants')->where('trip_id', $tripId)->latest()->get()
                 ->each(fn (object $variant) => $this->castRouteVariant($variant)),
         ]);
@@ -1050,7 +1071,7 @@ class CalendarPlanningController extends Controller
         $user = $request->user();
         $data = $request->validate(['gallery_space_id' => 'required|integer', 'recipient_user_id' => 'nullable|integer', 'event_id' => 'nullable|integer', 'media_item_id' => 'nullable|integer', 'title' => 'required|string|max:255', 'message' => 'nullable|string|max:10000', 'deliver_at' => 'required|date|after:now']);
         $space = $this->ownedSpace($user, (int) $data['gallery_space_id']);
-        if (! empty($data['recipient_user_id']) && ! $space->members()->whereKey($data['recipient_user_id'])->exists() && $space->owner_id !== (int) $data['recipient_user_id']) {
+        if (! empty($data['recipient_user_id']) && ! $this->access->dvojice($space)->contains('id', (int) $data['recipient_user_id'])) {
             abort(422, 'Příjemce není členem prostoru.');
         }
         if (! empty($data['event_id'])) {
@@ -1085,7 +1106,7 @@ class CalendarPlanningController extends Controller
         $media = MediaItem::where('gallery_space_id', $space->id)->whereNull('trashed_at')->where('is_hidden', false)->whereIn('id', $mediaIds)->limit(30)->get();
         if ($media->isEmpty()) {
             $startsAt = Carbon::parse($data['scheduled_at']);
-            $existing = CalendarEvent::query()->where('gallery_space_id', $space->id)->where('starts_at', $startsAt)->where('metadata->memory_evening', true)->first();
+            $existing = $this->visibleEvents($user)->where('gallery_space_id', $space->id)->where('starts_at', $startsAt)->where('metadata->memory_evening', true)->first();
             if ($existing) {
                 return response()->json($this->eventPayload($existing, $user));
             }
@@ -1100,7 +1121,7 @@ class CalendarPlanningController extends Controller
                 'color' => '#ec4899',
                 'metadata' => ['memory_moment_uuids' => $moments->pluck('uuid')->values()->all(), 'memory_evening' => true],
             ]);
-            $memberIds = $space->members()->pluck('users.id')->push($user->id)->unique()->values();
+            $memberIds = $this->eventCreation->coupleMemberIds($space, $user);
             $event->participants()->sync($memberIds->mapWithKeys(fn (int $id) => [$id => ['role' => $id === $user->id ? 'owner' : 'guest', 'response' => $id === $user->id ? 'accepted' : 'pending']])->all());
             // Pražské hodiny z `datetime-local` → okamžik v UTC, jak ho čte plánovač.
             $remindAt = Cas::zHodin($startsAt)->subMinutes((int) ($data['reminder_minutes'] ?? 1440))->utc();
@@ -1157,11 +1178,33 @@ class CalendarPlanningController extends Controller
     {
         $data = $request->validate(['gallery_space_id' => 'required|integer', 'from' => 'nullable|date', 'days' => 'nullable|integer|between:1,28', 'duration_minutes' => 'nullable|integer|between:30,360']);
         $space = $this->ownedSpace($request->user(), (int) $data['gallery_space_id']);
-        $from = Carbon::parse($data['from'] ?? now())->startOfDay();
+        $from = Carbon::parse($data['from'] ?? Cas::dnes())->startOfDay();
         $until = $from->copy()->addDays((int) ($data['days'] ?? 14));
         $duration = (int) ($data['duration_minutes'] ?? 120);
-        $members = $space->members()->select('users.id', 'users.preferences')->get();
-        $events = CalendarEvent::where('gallery_space_id', $space->id)->where('starts_at', '<', $until)->where(fn (Builder $q) => $q->whereNull('ends_at')->where('starts_at', '>=', $from)->orWhere('ends_at', '>=', $from))->get(['starts_at', 'ends_at']);
+        $members = $this->access->dvojice($space);
+        // Pouze intervaly. Celodenní plán zabírá i poslední den a časovaná
+        // událost bez konce rezervuje stejnou hodinu jako export kalendáře.
+        $events = CalendarEvent::where('gallery_space_id', $space->id)
+            ->whereNotIn('status', ['cancelled', 'completed'])
+            ->where('starts_at', '<', $until)
+            ->where(fn (Builder $q) => $q->where('starts_at', '>=', $from->copy()->subHour())
+                ->orWhere('ends_at', '>=', $from)->orWhereNotNull('recurrence_rule->frequency'))
+            ->get(['id', 'starts_at', 'ends_at', 'all_day', 'recurrence_rule'])
+            ->flatMap(function (CalendarEvent $event) use ($from, $until) {
+                $rows = $this->occurrences($event, $from->copy()->subDay(), $until);
+
+                return array_map(function (array $row) use ($event) {
+                    $start = isset($row['occurrence_start']) ? Carbon::parse($row['occurrence_start']) : $event->starts_at;
+                    $end = array_key_exists('occurrence_end', $row)
+                        ? ($row['occurrence_end'] ? Carbon::parse($row['occurrence_end']) : null)
+                        : $event->ends_at;
+
+                    return $event->all_day
+                        ? [$start->copy()->startOfDay(), ($end ?? $start)->copy()->startOfDay()->addDay()]
+                        : [$start, $end ?? $start->copy()->addHour()];
+                }, $rows);
+            });
+        $now = Carbon::parse(Cas::ted()->format('Y-m-d H:i:s'));
         $slots = [];
         for ($day = $from->copy(); $day->lt($until) && count($slots) < 8; $day->addDay()) {
             $ranges = null;
@@ -1177,7 +1220,10 @@ class CalendarPlanningController extends Controller
             foreach ($ranges ?? [] as $range) {
                 for ($start = $range['start']->copy(); $start->copy()->addMinutes($duration)->lte($range['end']) && count($slots) < 8; $start->addHour()) {
                     $end = $start->copy()->addMinutes($duration);
-                    $busy = $events->contains(fn (CalendarEvent $event) => $event->starts_at->lt($end) && ($event->ends_at ?? $event->starts_at)->gt($start));
+                    if ($start->lt($now)) {
+                        continue;
+                    }
+                    $busy = $events->contains(fn (array $interval) => $interval[0]->lt($end) && $interval[1]->gt($start));
                     if (! $busy) {
                         $slots[] = ['starts_at' => $start->toIso8601String(), 'ends_at' => $end->toIso8601String(), 'duration_minutes' => $duration];
                     }
@@ -1249,6 +1295,11 @@ class CalendarPlanningController extends Controller
             'reminders.*.channel' => 'required_with:reminders|'.Rule::in(self::CHANNELS),
             'reminders.*.user_id' => 'nullable|integer',
         ]);
+        // Validate this flag separately so Laravel retains the other metadata keys.
+        if (array_key_exists('keep_open_after_end', $data['metadata'] ?? [])) {
+            $request->validate(['metadata.keep_open_after_end' => 'boolean']);
+            $data['metadata']['keep_open_after_end'] = $request->boolean('metadata.keep_open_after_end');
+        }
         $effectiveStart = isset($data['starts_at']) ? Carbon::parse($data['starts_at']) : $existing?->starts_at;
         $effectiveEnd = array_key_exists('ends_at', $data) ? ($data['ends_at'] ? Carbon::parse($data['ends_at']) : null) : $existing?->ends_at;
         if ($effectiveStart && $effectiveEnd && $effectiveEnd->lt($effectiveStart)) {
@@ -1264,7 +1315,9 @@ class CalendarPlanningController extends Controller
     private function eventPayload(CalendarEvent $event, ?User $viewer = null): array
     {
         $event->load(['creator:id,name', 'participants:id,name,email', 'tasks.assignee:id,name', 'attachments.media:id,uuid,display_title,original_filename', 'reminders.user:id,name']);
-        $payload = $event->toArray();
+        // Authorization may have loaded the space together with user preferences.
+        // This response needs only the public participant fields, not that relation.
+        $payload = $event->withoutRelation('space')->toArray();
         $payload['reminders'] = $event->reminders->map(function (EventReminder $reminder) use ($event, $viewer): array {
             $reminder->setRelation('event', $event);
             $canSeeHistory = $viewer && ((int) $reminder->user_id === (int) $viewer->id
@@ -1285,7 +1338,7 @@ class CalendarPlanningController extends Controller
         $payload['can_edit'] = $viewer ? $this->canEdit($event, $viewer) : false;
         $payload['is_creator'] = $viewer ? (int) $event->created_by === (int) $viewer->id : false;
         $payload['viewer_id'] = $viewer?->id;
-        $payload['available_participants'] = $event->space->members()->orderBy('users.name')->get(['users.id', 'users.name'])
+        $payload['available_participants'] = $this->access->dvojice($event->space)->sortBy('name')
             ->map(fn (User $member) => ['id' => $member->id, 'name' => $member->name, 'space_role' => $member->pivot->role])->values();
         $payload['available_trips'] = DB::table('trips')->where('gallery_space_id', $event->gallery_space_id)
             ->orderByDesc('start_date')->get(['id', 'name', 'start_date', 'end_date']);
@@ -1295,7 +1348,8 @@ class CalendarPlanningController extends Controller
                 'id' => $reminder->id,
                 'user_id' => $reminder->user_id,
                 'channel' => $reminder->channel,
-                'minutes_before' => max(0, (int) round(($event->starts_at->getTimestamp() - $reminder->remind_at->getTimestamp()) / 60)),
+                'minutes_before' => max(0, (int) round((Cas::zHodin($event->starts_at)->getTimestamp()
+                    - ($reminder->original_remind_at ?? $reminder->remind_at)->getTimestamp()) / 60)),
             ])->values();
         $payload['album'] = $event->album_id
             ? Album::query()->whereKey($event->album_id)->where('gallery_space_id', $event->gallery_space_id)->first(['id', 'uuid', 'title'])
@@ -1511,10 +1565,35 @@ class CalendarPlanningController extends Controller
         $cursor = $event->starts_at->copy();
         $until = ! empty($rule['until']) ? Carbon::parse($rule['until'])->endOfDay() : $to;
         $interval = max(1, (int) ($rule['interval'] ?? 1));
-        $duration = $event->ends_at ? $event->ends_at->diffInSeconds($event->starts_at) : null;
+        $duration = $event->ends_at ? $event->starts_at->diffInSeconds($event->ends_at) : null;
+        // Jump near the requested range before applying the output bound.
+        // Calculate every occurrence from the original day (Jan 31 → Feb 28 → Mar 31).
+        $origin = $cursor->copy();
+        $at = fn (int $step) => match ($rule['frequency']) {
+            'daily' => $origin->copy()->addDays($step * $interval),
+            'weekly' => $origin->copy()->addWeeks($step * $interval),
+            'monthly' => $origin->copy()->addMonthsNoOverflow($step * $interval),
+            default => $origin->copy()->addYearsNoOverflow($step * $interval),
+        };
+        $step = 0;
+        if ($origin->lt($from)) {
+            $distance = match ($rule['frequency']) {
+                'daily' => $origin->diffInDays($from),
+                'weekly' => $origin->diffInDays($from) / 7,
+                'monthly' => ($from->year - $origin->year) * 12 + $from->month - $origin->month,
+                default => $from->year - $origin->year,
+            };
+            $step = max(0, (int) floor($distance / $interval) - 1);
+            $cursor = $at($step);
+        }
+        if ($cursor->gt($to) || $cursor->gt($until)) {
+            return [];
+        }
+        $canEdit = $viewer ? $this->canEdit($event, $viewer) : false;
         $items = [];
         $exceptions = Schema::hasTable('calendar_event_exceptions') ? DB::table('calendar_event_exceptions')->where('event_id', $event->id)->get()->keyBy(fn ($exception) => Carbon::parse($exception->occurs_at)->format('Y-m-d H:i:s')) : collect();
-        for ($count = 0; $count < 365 && $cursor->lte($to) && $cursor->lte($until); $count++) {
+        // A leap year plus up to two steps before the requested range.
+        for ($count = 0; $count < 368 && $cursor->lte($to) && $cursor->lte($until); $count++) {
             $exception = $exceptions->get($cursor->format('Y-m-d H:i:s'));
             if ($cursor->gte($from) && (! $exception || $exception->action !== 'skip')) {
                 $startsAt = $exception?->replacement_starts_at ? Carbon::parse($exception->replacement_starts_at) : $cursor;
@@ -1524,15 +1603,10 @@ class CalendarPlanningController extends Controller
                 $row['occurrence_start'] = $startsAt->toIso8601String();
                 $row['occurrence_end'] = $endsAt?->toIso8601String();
                 $row['is_exception'] = (bool) $exception;
-                $row['can_edit'] = $viewer ? $this->canEdit($event, $viewer) : false;
+                $row['can_edit'] = $canEdit;
                 $items[] = $row;
             }
-            $cursor = match ($rule['frequency']) {
-                'daily' => $cursor->addDays($interval),
-                'weekly' => $cursor->addWeeks($interval),
-                'monthly' => $cursor->addMonthsNoOverflow($interval),
-                default => $cursor->addYearsNoOverflow($interval)
-            };
+            $cursor = $at(++$step);
         }
 
         return $items;
@@ -1540,12 +1614,15 @@ class CalendarPlanningController extends Controller
 
     private function spaceIds(User $user): array
     {
-        return $user->gallerySpaces()->pluck('gallery_spaces.id')->all();
+        return $this->access->idProstoruDvojice($user);
     }
 
     private function ownedSpace(User $user, int $id): GallerySpace
     {
-        return $user->gallerySpaces()->whereKey($id)->firstOrFail();
+        $space = $this->access->prostoryDvojice($user)->firstWhere('id', $id);
+        abort_unless($space, 404);
+
+        return $space;
     }
 
     private function visibleEvents(User $user): Builder
@@ -1578,7 +1655,7 @@ class CalendarPlanningController extends Controller
 
     private function ensureParticipant(CalendarEvent $event, ?int $userId): void
     {
-        if ($userId && ! $event->participants()->whereKey($userId)->exists()) {
+        if ($userId && (! $this->access->dvojice($event->space)->contains('id', $userId) || ! $event->participants()->whereKey($userId)->exists())) {
             abort(422, 'Úkol lze přiřadit pouze účastníkovi akce.');
         }
     }
@@ -1588,7 +1665,7 @@ class CalendarPlanningController extends Controller
         if (! $task->assigned_to || $task->assigned_to === $actorId) {
             return;
         }
-        User::find($task->assigned_to)?->notify(new GalleryNotification('calendar.task.assigned', "Nový společný úkol: {$task->title} ({$event->title})", TrasyPrototypu::url('calendar'), '✅'));
+        $this->access->dvojice($event->space)->firstWhere('id', $task->assigned_to)?->notify(new GalleryNotification('calendar.task.assigned', "Nový společný úkol: {$task->title} ({$event->title})", TrasyPrototypu::url('calendar'), '✅'));
     }
 
     private function findTrip(User $user, int $id): object
@@ -1722,19 +1799,10 @@ class CalendarPlanningController extends Controller
         return $result;
     }
 
-    private function syncParticipants(CalendarEvent $event, array $ids, User $actor): void
-    {
-        $valid = User::whereIn('id', $ids)->whereHas('gallerySpaces', fn (Builder $q) => $q->where('gallery_spaces.id', $event->gallery_space_id))->pluck('id')->all();
-        if (count(array_unique($ids)) !== count($valid)) {
-            abort(422, 'Všichni účastníci musí být členy společného prostoru.');
-        }
-        $event->participants()->syncWithoutDetaching(collect($valid)->reject(fn ($id) => $id === $actor->id)->mapWithKeys(fn ($id) => [$id => ['role' => 'guest', 'response' => 'pending']])->all());
-    }
-
     private function replaceParticipants(CalendarEvent $event, array $ids, User $actor): void
     {
         $ids = collect($ids)->map(fn ($id) => (int) $id)->push((int) $event->created_by)->unique()->values();
-        $valid = User::whereIn('id', $ids)->whereHas('gallerySpaces', fn (Builder $q) => $q->where('gallery_spaces.id', $event->gallery_space_id))->pluck('id')->map(fn ($id) => (int) $id);
+        $valid = $this->access->dvojice($event->space)->whereIn('id', $ids)->pluck('id')->map(fn ($id) => (int) $id);
         if ($ids->count() !== $valid->count()) {
             abort(422, 'Všichni účastníci musí být členy společného prostoru.');
         }
@@ -1752,7 +1820,7 @@ class CalendarPlanningController extends Controller
         $event->participants()->sync($sync);
         if ($removed->isNotEmpty()) {
             $event->reminders()->whereIn('user_id', $removed)->where('status', 'pending')->delete();
-            User::whereIn('id', $removed)->get()->each(fn (User $member) => $member->notify(new GalleryNotification(
+            $this->access->dvojice($event->space)->whereIn('id', $removed)->each(fn (User $member) => $member->notify(new GalleryNotification(
                 'calendar.participant.removed',
                 "Už nejste účastníkem akce: {$event->title}",
                 TrasyPrototypu::url('calendar'),
@@ -1763,7 +1831,7 @@ class CalendarPlanningController extends Controller
 
     private function reschedulePendingReminders(CalendarEvent $event, Carbon $originalStartsAt): void
     {
-        $delta = $event->starts_at->getTimestamp() - $originalStartsAt->getTimestamp();
+        $delta = Cas::zHodin($event->starts_at)->getTimestamp() - Cas::zHodin($originalStartsAt)->getTimestamp();
         if ($delta === 0) {
             return;
         }
@@ -1799,7 +1867,7 @@ class CalendarPlanningController extends Controller
             $recipient = $reminder['user_id'] ?? $actor->id;
             $this->ensureParticipant($event, $recipient);
             $minutes = (int) $reminder['minutes_before'];
-            $remindAt = $event->starts_at->copy()->subMinutes($minutes);
+            $remindAt = Cas::zHodin($event->starts_at)->utc()->subMinutes($minutes);
             $event->reminders()->create([
                 'user_id' => $recipient,
                 'channel' => $reminder['channel'],
@@ -1814,7 +1882,8 @@ class CalendarPlanningController extends Controller
 
     private function notifyParticipants(CalendarEvent $event, User $actor, string $type, string $message): void
     {
-        foreach ($event->participants()->where('users.id', '!=', $actor->id)->get() as $user) {
+        $pair = $this->access->dvojice($event->space)->pluck('id');
+        foreach ($event->participants()->whereIn('users.id', $pair)->where('users.id', '!=', $actor->id)->get() as $user) {
             // Obrazovka aplikace (`TrasyPrototypu::url`); detail události adresu nemá.
             $user->notify(new GalleryNotification($type, $message, TrasyPrototypu::url('calendar'), '📅'));
         }

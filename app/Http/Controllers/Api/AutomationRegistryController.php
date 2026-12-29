@@ -3,6 +3,8 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\GallerySpace;
+use App\Services\Auth\PristupDoGalerie;
 use App\Services\Planning\AutomationRegistryService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -28,10 +30,12 @@ class AutomationRegistryController extends Controller
         return response()->json(['automation' => $this->registry->item($space->fresh(), $key)]);
     }
 
-    private function space(Request $request, ?int $id)
+    private function space(Request $request, ?int $id): GallerySpace
     {
-        $spaces = $request->user()->gallerySpaces()->orderByDesc('is_default');
+        $spaces = app(PristupDoGalerie::class)->prostoryDvojice($request->user());
+        $space = $id === null ? $spaces->first() : $spaces->firstWhere('id', $id);
+        abort_unless($space, 404);
 
-        return $id ? $spaces->findOrFail($id) : $spaces->firstOrFail();
+        return $space;
     }
 }

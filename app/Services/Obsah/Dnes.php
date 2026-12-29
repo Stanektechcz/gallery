@@ -80,7 +80,7 @@ class Dnes implements MaPrazdneKolekce, PoskytovatelObsahu
         return [
             'DNES' => [
                 'nahrani' => null,
-                'vyroci' => [],
+                'vyroci' => ['den' => $this->datum(Cas::dnes()), 'roky' => [], 'fotky' => []],
                 'archiv' => [],
                 'rytmus' => null,
                 'cil' => null,
@@ -138,7 +138,7 @@ class Dnes implements MaPrazdneKolekce, PoskytovatelObsahu
 
         $albumId = $davka->pluck('primary_album_id')->filter()->countBy()->sortDesc()->keys()->first();
         $album = $albumId && Tabulky::je('albums')
-            ? DB::table('albums')->where('id', $albumId)->whereNull('deleted_at')->first(['uuid', 'title', 'full_display_path'])
+            ? DB::table('albums')->where('gallery_space_id', $prostor->id)->where('id', $albumId)->whereNull('deleted_at')->first(['uuid', 'title', 'full_display_path'])
             : null;
         $hotovo = $davka->where('status', 'ready')->count();
 
@@ -389,8 +389,7 @@ class Dnes implements MaPrazdneKolekce, PoskytovatelObsahu
     // ——— den na jedné ose ———
 
     /**
-     * Co se dnes stalo, v pořadí podle času. Když je dnešek prázdný, poslední
-     * den, kdy se něco dělo — prázdná osa by na úvodní obrazovce nic neřekla.
+     * Co se dnes stalo, v pořadí podle času. Starší dny patří do archivu.
      *
      * @param  array<int, string>  $jmena
      * @return array<string, mixed>
@@ -398,21 +397,11 @@ class Dnes implements MaPrazdneKolekce, PoskytovatelObsahu
     private function den(GallerySpace $prostor, array $jmena, CarbonImmutable $dnes): array
     {
         $radky = $this->udalostiDne($prostor, $jmena, $dnes);
-        $kdy = $dnes;
-
-        if ($radky === []) {
-            $posledni = $this->media($prostor)->whereNotNull('taken_at')->where('taken_at', '<', $dnes->startOfDay())->max('taken_at');
-
-            if ($posledni) {
-                $kdy = Cas::zHodin($posledni);
-                $radky = $this->udalostiDne($prostor, $jmena, $kdy);
-            }
-        }
 
         usort($radky, fn (array $a, array $b) => $a['t'] <=> $b['t']);
 
         return [
-            'nadpis' => ($kdy->isSameDay($dnes) ? 'dnes' : self::DNY[$kdy->dayOfWeek].' '.$kdy->day.'. '.self::MESICE[$kdy->month]),
+            'nadpis' => 'dnes',
             'radky' => array_map(fn (array $r) => [$r['t']->format('G:i'), $r[0], $r[1], $r[2], $r[3], $r[4]], array_slice($radky, 0, 12)),
         ];
     }
@@ -590,7 +579,9 @@ class Dnes implements MaPrazdneKolekce, PoskytovatelObsahu
                 ->sortKeysDesc();
 
             foreach ($dnySFotkami as $datum => $n) {
-                $zapsano = DB::table('journal_entries')->where('gallery_space_id', $prostor->id)->whereNull('deleted_at')->whereDate('entry_date', $datum)->exists();
+                $zapsano = DB::table('journal_entries')->where('gallery_space_id', $prostor->id)->whereNull('deleted_at')
+                    ->where(fn ($q) => $q->where('visibility', '!=', 'private')->orWhere('created_by', auth()->id()))
+                    ->whereDate('entry_date', $datum)->exists();
 
                 if (! $zapsano) {
                     $den = CarbonImmutable::parse($datum);

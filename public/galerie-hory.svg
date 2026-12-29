@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 620" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#8173c4"/><stop offset=".36" stop-color="#ebadbf"/><stop offset=".56" stop-color="#ffce96"/>
+    </linearGradient>
+    <linearGradient id="water" x2="0" y2="1">
+      <stop stop-color="#ffd4b1"/><stop offset=".45" stop-color="#bf98ca"/><stop offset="1" stop-color="#655699"/>
+    </linearGradient>
+    <linearGradient id="rock" x2="0" y2="1">
+      <stop stop-color="#514988"/><stop offset="1" stop-color="#8674a7"/>
+    </linearGradient>
+    <path id="pine" d="M0 0l-10 30 5-2-12 25 7-4-10 25 18-3v9h4v-9l18 3-10-25 7 4L5 28l5 2Z"/>
+    <g id="wood"><use href="#pine" y="12"/><use href="#pine" x="19" y="22"/><use href="#pine" x="41"/><use href="#pine" x="61" y="26"/><use href="#pine" x="75" y="16"/></g>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h960v620H0z"/>
+  <circle cx="615" cy="214" r="95" fill="#ffdb9c" opacity=".22"/>
+  <circle cx="615" cy="214" r="70" fill="#fff1cd"/>
+  <path fill="#fff1e0" opacity=".4" d="M422 157l102-5 61 5zm185 24 122-6 153 6zM42 129l266-7 65 7zM32 179l92-6 143 6z"/>
+  <path fill="none" stroke="#483b71" stroke-width="3" stroke-linecap="round" d="M423 123q12-1 16 7 4-10 16-10m-75-26q14 0 22 9 2-10 14-13m51-4q7 1 11 5 4-6 9-6"/>
+  <path fill="#bf88ac" d="M0 314L176 195l82 41 78-47 107 71 50-16 84 39 186-101 197 51v136H0Z"/>
+  <path fill="#946fa4" d="M0 162l107 49 45 45 39-12 76 41 63-24 154 52 47-8 71 14 114-65 35-4 129-92 80 46v150H0Z"/>
+  <path fill="url(#rock)" d="M0 119l78 92 43 15 75 55 95 26 64 28 116 16 207-29 142-72 140-123v248H0Z"/>
+  <path fill="url(#water)" d="M0 350h960v270H0z"/>
+  <path fill="#ffe1af" d="M478 361h212l-115 3zm35 16h211l-193 3zm-4 29 200 3H488zm-12 23 150-3-47 4z"/>
+  <path fill="#514778" d="M960 277l-119 31-119 47-67 13 188 3-119 23 236-7zM0 269l197 40 95 28 162 25H90l380 52H0z"/>
+  <g fill="#302957">
+    <use href="#wood" transform="translate(815 334)"/><use href="#wood" transform="translate(924 254) scale(1.7)"/>
+    <use href="#wood" transform="translate(279 387) scale(.8)"/><use href="#wood" transform="translate(190 340) scale(1.35)"/>
+    <use href="#wood" transform="translate(20 228) scale(2.4)"/>
+    <path d="M0 350l208 62 206 57 248 45-202-55 181-17 319-67v245H0z"/>
+  </g>
+  <g fill="#201e43"><use href="#wood" transform="translate(815 338) scale(2.8)"/><use href="#wood" transform="translate(0 346) scale(3.2)"/><path d="M0 485l530 106 430-126v155H0z"/></g>
+</svg>

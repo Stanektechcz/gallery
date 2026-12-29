@@ -13,6 +13,7 @@
 <script src="_ds/broadsheet-a4da30e6-ea56-42b3-88f2-00edc07c2f31/_ds_bundle.js"></script>
 <script src="galerie-store.js"></script>
 <script src="galerie-api.js"></script>
+<script src="galerie-den.js"></script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <link rel="manifest" href="manifest.webmanifest">
 <meta name="theme-color" content="#5b51e8" media="(prefers-color-scheme: light)">
@@ -113,9 +114,10 @@ button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible,
 .ph-duotone.ph-arrow-left::before,.ph-duotone.ph-download-simple::before,
 .ph-duotone.ph-corners-out::before,.ph-duotone.ph-check::before{opacity:0}
 </style>
+<link rel="stylesheet" href="galerie-vzhled.css">
 </helmet>
 
-<div data-theme="{{ theme }}" style="{{ scenaStyl }}">
+<div class="duo-phone" data-theme="{{ theme }}" style="{{ scenaStyl }}">
 
   <div style="{{ sloupecStyl }}">
     <sc-if value="{{ vitrina }}">
@@ -260,15 +262,54 @@ button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible,
 
           <!-- DOMŮ -->
           <sc-if value="{{ isHome }}">
-            <div data-screen-label="Mobil — Domů" style="animation:mIn .2s ease">
-              <button onClick="{{ heroOpen }}" style="display:block; width:calc(100% - 36px); margin:0 18px; padding:0; border:0; cursor:pointer; position:relative; height:260px; border-radius:3px; overflow:hidden; background:{{ heroBg }}">
-                <span style="position:absolute; inset:auto 0 0 0; padding:16px; text-align:left; background:linear-gradient(to top, rgba(12,11,11,.82), transparent)">
-                  <span style="display:block; font-size:10.5px; letter-spacing:.14em; text-transform:uppercase; color:rgba(255,255,255,.72)">Vzpomínka dne</span>
-                  <span style="display:block; font-size:19px; color:#fff; margin-top:3px; font-family:inherit">{{ heroTitle }}</span>
+            <div class="duo-home" data-screen-label="Mobil — Domů" style="animation:mIn .2s ease">
+              <button class="duo-hero" onClick="{{ heroOpen }}" style="background:{{ heroBg }}">
+                <span class="duo-caption">
+                  <span class="duo-kicker">Naše galerie</span>
+                  <strong>{{ heroTitle }} <i class="ph-duotone ph-arrow-up-right"></i></strong>
                 </span>
               </button>
-
-              <div style="display:grid; grid-template-columns:{{ statCols }}; gap:9px; padding:18px 18px 4px">
+              <section class="duo-agenda" aria-label="Agenda na sedm dní">
+                <div class="duo-heading">
+                  <h2>Náš týden</h2><span>{{ agenda.range }}</span>
+                  <sc-if value="{{ agenda.filtered }}"><button class="duo-clear" onClick="{{ agenda.reset }}">Vše</button></sc-if>
+                </div>
+                <div class="duo-days">
+                  <sc-for list="{{ agenda.days }}" as="day" hint-placeholder-count="7">
+                    <button class="{{ day.cls }}" aria-label="{{ day.title }}" aria-pressed="{{ day.selected }}" onClick="{{ day.choose }}">
+                      <span>{{ day.day }}</span><strong>{{ day.num }}</strong>
+                    </button>
+                  </sc-for>
+                </div>
+                <div class="duo-rows">
+                <sc-if value="{{ agenda.status }}">
+                  <div class="duo-load" role="status">{{ agenda.status }}
+                    <sc-if value="{{ agenda.canRetry }}"><button onClick="{{ agenda.retry }}">Zkusit znovu</button></sc-if>
+                  </div>
+                </sc-if>
+                  <sc-for list="{{ agenda.rows }}" as="entry" hint-placeholder-count="3">
+                    <button class="{{ entry.cls }}" onClick="{{ entry.open }}">
+                      <i class="{{ entry.icon }}"></i>
+                      <span><strong>{{ entry.title }}</strong><small>{{ entry.label }}</small></span>
+                      <span class="duo-stamp">{{ entry.stamp }}<small>{{ entry.when }}</small></span>
+                    </button>
+                  </sc-for>
+                  <sc-if value="{{ agenda.empty }}">
+                    <div class="duo-empty"><i class="ph-duotone ph-sun-horizon"></i><strong>Máte volno</strong>
+                      <span>Co si naplánovat něco spolu?</span>
+                    </div>
+                  </sc-if>
+                </div>
+                <div class="duo-foot">
+                  <button class="duo-new" onClick="{{ agenda.add }}"><i class="ph-duotone ph-plus"></i>Přidat plán</button>
+                  <button onClick="{{ agenda.show }}">Kalendář<i class="ph-duotone ph-arrow-up-right"></i></button>
+                </div>
+              </section>
+              <div class="duo-actions">
+                <button onClick="{{ agenda.tasks }}"><i class="ph-duotone ph-check-square"></i>Úkoly</button>
+                <button onClick="{{ agenda.rules }}"><i class="ph-duotone ph-sliders-horizontal"></i>Automatizace</button>
+              </div>
+              <div class="duo-stats" style="display:grid; grid-template-columns:{{ statCols }}; gap:9px; padding:18px 18px 4px">
                 <sc-for list="{{ homeStats }}" as="s" hint-placeholder-count="4">
                   <button onClick="{{ s.go }}" style="text-align:left; border:1px solid var(--g-line); background:transparent; border-radius:2px; padding:11px 12px; cursor:pointer; font-family:inherit; color:inherit; min-height:44px" style-hover="background:var(--g-panel)">
                     <div style="font-size:10.5px; letter-spacing:.12em; text-transform:uppercase; color:var(--g-ink3)">{{ s.label }}</div>
@@ -1696,6 +1737,25 @@ button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible,
               </sc-if>
 
               <sc-if value="{{ all.isRul }}">
+                <sc-if value="{{ all.isRulList }}">
+                  <sc-if value="{{ auto.show }}">
+                    <section class="duo-rules" aria-label="Automatizace pro oba">
+                      <div class="duo-heading"><h2>Automatizace pro oba</h2>
+                        <button class="duo-clear" onClick="{{ auto.refresh }}" disabled="{{ auto.busy }}" aria-label="Obnovit stav automatizací"><i class="ph-duotone ph-arrows-clockwise"></i></button>
+                      </div>
+                      <sc-if value="{{ auto.error }}"><div role="alert">{{ auto.error }}</div></sc-if>
+                      <div role="status">{{ auto.notice }}</div>
+                      <sc-for list="{{ auto.items }}" as="rule" hint-placeholder-count="3">
+                        <div class="duo-rule">
+                          <div><h3>{{ rule.title }}</h3><p>{{ rule.description }}</p>
+                            <div class="duo-info"><span>{{ rule.schedule }}</span><span>{{ rule.last }}</span></div>
+                          </div>
+                          <button role="switch" aria-label="{{ rule.title }}" aria-checked="{{ rule.enabled }}" class="{{ rule.cls }}" onClick="{{ rule.toggle }}" disabled="{{ auto.busy }}">{{ rule.label }}</button>
+                        </div>
+                      </sc-for>
+                    </section>
+                  </sc-if>
+                </sc-if>
                 <div>
                   <sc-if value="{{ all.hasRules }}">
                   <sc-for list="{{ all.rules }}" as="r" hint-placeholder-count="4">
@@ -3209,13 +3269,17 @@ button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible,
 
               <div style="display:flex; align-items:baseline; gap:10px; padding:16px 0 4px; border-top:1px solid var(--g-ink); margin-top:10px">
                 <div style="font-size:17px">{{ calDayLabel }}</div>
+                <button onClick="{{ calDnes }}" class="btn btn-secondary" style="margin-left:auto">Dnes</button>
               </div>
               <sc-for list="{{ calDayRows }}" as="r" hint-placeholder-count="3">
                 <button onClick="{{ r.go }}" style="display:flex; align-items:center; gap:12px; width:100%; min-height:52px; padding:12px 2px; border:0; border-bottom:1px solid var(--g-line2); background:transparent; cursor:pointer; text-align:left; font-family:inherit; color:inherit" style-hover="background:var(--g-panel)">
                   <i class="ph-duotone {{ r.icon }}" style="flex:none; font-size:20px; color:{{ r.color }}"></i>
                   <span style="flex:1; min-width:0">
                     <span style="display:block; font-size:14.5px">{{ r.title }}</span>
-                    <span style="display:block; font-size:11.5px; color:var(--g-ink3); margin-top:2px">{{ r.meta }}</span>
+                    <span style="display:block; font-size:13px; color:var(--g-ink2); margin-top:2px">{{ r.meta }}</span>
+                    <sc-if value="{{ r.detail }}">
+                      <span style="display:block; margin-top:8px; line-height:1.45; overflow-wrap:anywhere; white-space:pre-wrap; font-size:14px">{{ r.detail }}</span>
+                    </sc-if>
                   </span>
                   <i class="ph-duotone ph-arrow-right" style="flex:none; font-size:15px; color:var(--g-ink3)"></i>
                 </button>
@@ -3230,6 +3294,11 @@ button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible,
           </sc-if>
 
           <!-- SEKCE Z NAVIGACE REPOZITÁŘE -->
+          <sc-if value="{{ isAutomationScreen }}">
+            <div style="padding:0 16px">
+              <button class="btn btn-secondary btn-block" onClick="{{ openSchedule }}">Otevřít automatizace a pravidla</button>
+            </div>
+          </sc-if>
           <sc-if value="{{ isSec }}">
             <div data-screen-label="Mobil — Sekce" style="animation:mIn .2s ease; padding:0 18px">
               <div style="display:flex; align-items:flex-start; gap:11px; padding-bottom:12px">
@@ -4552,7 +4621,7 @@ button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible,
 
         <!-- SPODNÍ NAVIGACE -->
         <sc-if value="{{ showTabs }}">
-        <div style="position:absolute; left:0; right:0; bottom:0; z-index:9; padding:6px 8px 10px; background:var(--g-raise); box-shadow:0 -8px 22px rgba(0,0,0,.06)">
+        <div class="duo-tabs" style="position:absolute; left:0; right:0; bottom:0; z-index:9; padding:6px 8px 10px; background:var(--g-raise); box-shadow:0 -8px 22px rgba(0,0,0,.06)">
           <div style="display:flex; align-items:flex-end; justify-content:space-between">
             <sc-for list="{{ tabsLeft }}" as="t" hint-placeholder-count="2">
               <button onClick="{{ t.go }}" style="width:62px; min-height:52px; border:0; background:transparent; cursor:pointer; display:flex; flex-direction:column; align-items:center; gap:3px; font-family:inherit; color:{{ t.fg }}">
@@ -6546,6 +6615,7 @@ class Component extends DCLogic {
     this.setState(patch, () => { this._pQuiet = false; });
   }
   componentDidMount() {
+    window.GalerieDen.sync(this, true);
     window.GalerieMuzeObnovit = () => this.muzeObnovitData();
     window.GalerieDataObnovena = () => this.zahodKopieServeru();
 
@@ -6680,6 +6750,7 @@ class Component extends DCLogic {
    * zavření karty.
    */
   componentDidUpdate() {
+    window.GalerieDen.sync(this, true);
     this.syncTabStrips();
     this.persistSave();
     this.chatHlidej();
@@ -6720,6 +6791,7 @@ class Component extends DCLogic {
     }
   }
   componentWillUnmount() {
+    window.GalerieDen.dispose(this);
     this.zastavPromitani();
     window.removeEventListener('message', this._fotoMapa);
     window.removeEventListener('storage', this._zamekZnovu);
@@ -8424,10 +8496,12 @@ class Component extends DCLogic {
     const dt = e => new Date(e.y, e.m, e.d);
     const todayDt = new Date(TODAY.y, TODAY.m, TODAY.d);
     const daysTo = e => Math.round((dt(e) - todayDt) / 86400000);
-    const evAll = CALEV.slice().sort((a, b) => dnum(a) - dnum(b));
-    const wkPick = key === 'wkNow' ? evAll.filter(e => daysTo(e) >= 0 && daysTo(e) <= 7)
-      : key === 'wkNext' ? evAll.filter(e => daysTo(e) > 7)
-      : key === 'wkPast' ? evAll.filter(e => daysTo(e) < 0).reverse()
+    const evAll = CALEV.slice().sort((a, b) => dnum(a) - dnum(b) || this.calCas(a).localeCompare(this.calCas(b)));
+    const ted = this.ukazka() ? todayDt : dnesni;
+    const aktualni = e => window.GalerieDen.upcoming(e, ted);
+    const wkPick = key === 'wkNow' ? evAll.filter(e => !e.done && daysTo(e) <= 7 && aktualni(e))
+      : key === 'wkNext' ? evAll.filter(e => !e.done && daysTo(e) > 7 && aktualni(e))
+      : key === 'wkPast' ? evAll.filter(e => !aktualni(e)).reverse()
       : [];
     const MON = ['ledna', 'února', 'března', 'dubna', 'května', 'června', 'července', 'srpna', 'září', 'října', 'listopadu', 'prosince'];
     const wkRows = wkPick.slice(0, 24).map(e => {
@@ -8438,7 +8512,7 @@ class Component extends DCLogic {
         when: e.d + '. ' + (MON[e.m] || '') + ' ' + e.y,
         icon: k[1] || 'ph-calendar-blank',
         color: days === 0 ? 'var(--g-acc)' : days < 0 ? 'var(--g-ink3)' : 'var(--g-ink2)',
-        rel: days === 0 ? 'dnes' : days === 1 ? 'zítra' : days > 1 ? 'za ' + this.pl(days, 'den', 'dny', 'dní') : 'před ' + this.pl(-days, 'dnem', 'dny', 'dny'),
+        rel: days < 0 && key === 'wkNow' ? 'probíhá' : days === 0 ? 'dnes' : days === 1 ? 'zítra' : days > 1 ? 'za ' + this.pl(days, 'den', 'dny', 'dní') : 'před ' + this.pl(-days, 'dnem', 'dny', 'dny'),
         who: e.who === 'spolu' ? 'spolu' : e.who
       };
     });
@@ -8789,7 +8863,7 @@ class Component extends DCLogic {
     const isYb = ybCards.length > 0;
     const isMem = kind === 'mem' && mems.length;
     const isNow = kind === 'now' && !!now;
-    const isRul = kind === 'rul' && (rules.length || rulLog.length);
+    const isRul = kind === 'rul' && (key === 'rulList' || rules.length || rulLog.length);
     const isMsg = kind === 'msg' && msgs.length;
     const isBoard = kind === 'board' && board.length;
     const isPrint = kind === 'print' && (jobs.length || orders.length);
@@ -8895,7 +8969,7 @@ class Component extends DCLogic {
       isYb: isYb, ybCards: ybCards,
       isMem: !!isMem, mems: mems,
       isNow: !!isNow, now: now || { head: '', when: '', weather: '', fund: '', spent: '', today: '', w: '0%', pct: '', plan: [], spendRows: [], diary: [], hasDiary: false, showPlan: false, showSpend: false, onlyMoney: false, onlyDiary: false },
-      isRul: !!isRul, rules: rules, rulLog: rulLog,
+      isRul: !!isRul, isRulList: key === 'rulList', rules: rules, rulLog: rulLog,
       hasRules: rules.length > 0, hasRulLog: rulLog.length > 0,
       isMsg: !!isMsg, msgs: msgs,
       isBoard: !!isBoard, board: board,
@@ -10605,9 +10679,21 @@ class Component extends DCLogic {
    */
   calVybrany() {
     const s = this.state;
-    if (s.calSel) return s.calSel;
+    return s.calSel || this.calDatum(s.calMonth, s.calDay);
+  }
+  calDatum(offset, day) {
     const d = this.dnes();
-    return dIso(new Date(d.getFullYear(), d.getMonth(), s.calDay || d.getDate()));
+    const month = d.getMonth() + offset;
+    const last = new Date(d.getFullYear(), month + 1, 0).getDate();
+    return dIso(new Date(d.getFullYear(), month, Math.min(day || d.getDate(), last)));
+  }
+  calPosun(delta) {
+    const calMonth = this.state.calMonth + delta;
+    const calSel = this.calDatum(calMonth, Number(this.calVybrany().slice(-2)));
+    this.setState({ calMonth, calSel, calDay: Number(calSel.slice(-2)) });
+  }
+  calCas(e) {
+    return String(e.time || '99:99').padStart(5, '0');
   }
   /*
    * Události dne ve tvaru `[den, název, druh, čas]`, jaký kreslí karta dne.
@@ -10616,15 +10702,31 @@ class Component extends DCLogic {
    * tehdy, když server žádné neposlal — a pak jen v měsíci, ke kterému patří.
    */
   calUdalosti(iso) {
-    const server = (window.GalerieData || {}).CALEV;
+    const data = window.GalerieData || {};
+    const server = data.CALEV;
+    const rows = [];
     const [y, m, d] = String(iso).split('-').map(Number);
-    if (Array.isArray(server) && server.length && server[0] && server[0].y !== undefined) {
+    if (Array.isArray(server) && (!window.GalerieZeServeru || window.GalerieZeServeru('CALEV'))) {
       const druh = { cesta: 'cesta', oslava: 'vyroci', vyroci: 'vyroci', ukol: 'ukol' };
-      return server
-        .filter(e => e.y === y && e.m === m - 1 && e.d === d)
-        .sort((a, b) => String(a.time || '99').localeCompare(String(b.time || '99')))
-        .map(e => [e.d, e.t, druh[e.kind] || 'plan', e.time || 'celý den']);
+      rows.push(...server
+        .filter(e => e && e.y === y && e.m === m - 1 && e.d === d)
+        .sort((a, b) => this.calCas(a).localeCompare(this.calCas(b)))
+        .map(e => [e.d, e.t, druh[e.kind] || 'plan', e.time || 'celý den', e]));
     }
+    if (!window.GalerieZeServeru || window.GalerieZeServeru('ATASKS')) {
+      for (const group of data.ATASKS?.all || []) for (const t of group[1]) {
+        if (t[5] === iso) rows.push([d, t[0], 'ukol', t[1] || 'spolu', {done:!!t[3]}]);
+      }
+    }
+    if (!window.GalerieZeServeru || window.GalerieZeServeru('ADIARY')) {
+      for (const [,title,,,key,annual] of data.ADIARY?.ms || []) {
+        if (key && window.GalerieDen.occurs(key, annual, iso)) {
+          rows.push([d,title,'vyroci','celý den']);
+        }
+      }
+    }
+    if (rows.length) return rows;
+    if (window.GALERIE_API_BASE || server?.length) return [];
     // Dvojice s prázdným kalendářem má prázdný kalendář — ne „Zubař" a „Večeři u Kláry" z ukázky.
     if (this.galerieNaServeru()) return [];
     const t = this.dnes();
@@ -13842,14 +13944,21 @@ class Component extends DCLogic {
         return;
       }
       if (s.addKind === 'event') {
+        if (this._calUkladam) return;
         if (!this.galerieNaServeru()) { this.toast('Ukládá se jen s připojeným serverem', { icon: 'ph-info', silent: true }); return; }
-        const cas = b.replace(/\s+/g, '').replace('.', ':');
-        if (cas && !/^\d{1,2}:\d{2}$/.test(cas)) { this.toast('Čas napište jako 18:30', { icon: 'ph-warning', silent: true }); return; }
-        window.GalerieApi.post('kalendar/udalost', { nazev: a, datum: this.calVybrany(), cas: cas || null }).then(res => {
+        const parts = /^([01]?\d|2[0-3])\s*[:.]\s*([0-5]\d)$/.exec(b);
+        if (b && !parts) { this.toast('Čas napište jako 18:30', { icon: 'ph-warning', silent: true }); return; }
+        const cas = parts ? Number(parts[1]) + ':' + parts[2] : null;
+        this._calUkladam = true;
+        window.GalerieApi.post('kalendar/udalost', { nazev: a, datum: this.calVybrany(), cas }).then(res => {
           if (res && window.GalerieObsahNavlec) window.GalerieObsahNavlec(res.data, res.prazdne);
-          this.setState({ sheet: null, addA: '', addB: '', seq: n + 1 });
+          const current = this.state;
+          if (current.sheet === 'add' && current.addKind === 'event' && current.addA === s.addA && current.addB === s.addB) {
+            this.setState({ sheet: null, addA: '', addB: '', seq: n + 1 });
+          }
           this.toast((res && res.zprava) || 'Akce je v kalendáři', { icon: 'ph-calendar-plus' });
-        }).catch(e => this.chybaServeru(e, 'Akci se nepodařilo uložit'));
+        }).catch(e => this.chybaServeru(e, 'Akci se nepodařilo uložit'))
+          .finally(() => { this._calUkladam = false; });
         return;
       }
       if (s.addKind === 'milestone') {
@@ -14252,6 +14361,8 @@ class Component extends DCLogic {
       tabsLeft: tabDef.slice(0, 2).map(mkTab),
       tabsRight: tabDef.slice(2).map(mkTab).concat([{ label: 'Více', icon: 'ph-dots-three-circle', fg: s.tab === 'more' ? 'var(--g-acc)' : 'var(--g-ink3)', go: () => this.goTab('more') }]),
       isHome: screen === 'home', isMem: screen === 'memories', isTrips: screen === 'trips',
+      agenda: screen === 'home' && !s.appLocked ? window.GalerieDen.agenda(this, true) : {},
+      auto: window.GalerieDen.automations(this),
       ...this.mechVals(screen),
       ...this.allVals(screen),
       ...this.admVals(screen),
@@ -14262,7 +14373,9 @@ class Component extends DCLogic {
       ...(screen === 'board' ? this.mbVals('tasks') : screen === 'tier' ? this.mbVals('tier') : { mbDragOn: false }),
       boardGo: () => this.push('board'),
       tierGo: () => this.push('tier'),
-      isCyklus: screen === 'cyklus', isKalendar: screen === 'kalendar', isSec: screen === 'sec',
+      isCyklus: screen === 'cyklus', isKalendar: screen === 'kalendar', isSec: screen === 'sec' && s.secId !== 'automatizace',
+      isAutomationScreen: screen === 'sec' && s.secId === 'automatizace',
+      openSchedule: () => this.openRoute('x-pravidla'),
       isPlaces: screen === 'places', isSettings: screen === 'settings', isVault: screen === 'vault',
       isAlbums: screen === 'albums', isAlbum: screen === 'album', isTrash: screen === 'trash', isShares: screen === 'shares',
       isChat: screen === 'chat', isTripNew: screen === 'tripnew',
@@ -14718,7 +14831,7 @@ class Component extends DCLogic {
           meta: (vKnihovne === 1 ? 'položka' : vKnihovne >= 2 && vKnihovne <= 4 ? 'položky' : 'položek') + ' v knihovně',
           color: 'var(--g-ink3)', go: () => this.goTab('memories')
         };
-        if ((!DN || !DN.vyroci) && this.galerieNaServeru()) {
+        if ((!DN || !DN.vyroci) && (window.GALERIE_API_BASE || this.galerieNaServeru())) {
           /*
            * Než dorazí úvodní obrazovka ze serveru (nebo když nedorazí): nic
            * vymyšleného. Dřív tu i u dvojice stálo „Plitvice, před dvěma roky"
@@ -14726,9 +14839,9 @@ class Component extends DCLogic {
            */
           const otevrene = TASKS.reduce((a, g) => a + g[1].filter(t => !this.ukolHotovy(t, '')).length, 0);
           return {
-            heroBg: shown.length ? this.tlo(shown[0]) : 'var(--g-panel)',
-            heroTitle: shown.length ? 'Z vaší knihovny' : 'Knihovna je zatím prázdná',
-            heroOpen: () => shown.length ? this.setState({ lb: shown[0].id }) : this.goTab('memories'),
+            heroBg: shown.length ? this.tlo(shown[0]) : 'var(--duo-landscape)',
+            heroTitle: shown.length ? 'Z vaší knihovny' : 'Přidat první fotku',
+            heroOpen: () => shown.length ? this.setState({ lb: shown[0].id }) : this.setState({ sheet:'upload' }),
             homeStats: [
               knihovna,
               { label: 'Úkoly', value: String(otevrene), meta: 'otevřených', color: 'var(--g-ink3)', go: () => { this.setState({ tab: 'more' }); this.push('tasks'); } },
@@ -14748,12 +14861,12 @@ class Component extends DCLogic {
             ]
           };
         }
-        const f = DN.vyroci.fotky[0], leta = f ? new Date().getFullYear() - f.year : 0;
+        const f = DN.vyroci.fotky?.[0], leta = f ? new Date().getFullYear() - f.year : 0;
         const poTerminu = WK && WK.now ? WK.now.slipped.length : 0;
         return {
-          heroBg: f ? f.bg : (lib[0] ? this.tlo(lib[0]) : this.bg(21)),
-          heroTitle: f ? DN.vyroci.den + ', ' + (leta === 1 ? 'před rokem' : 'před ' + leta + ' lety') : 'Z tohoto dne zatím nic z minulých let',
-          heroOpen: () => f && lib.some(p => p.id === f.id) ? this.setState({ lb: f.id }) : this.goTab('memories'),
+          heroBg: f?.bg || (shown.length ? this.tlo(shown[0]) : 'var(--duo-landscape)'),
+          heroTitle: f ? DN.vyroci.den + ', ' + (leta === 1 ? 'před rokem' : 'před ' + leta + ' lety') : shown.length ? 'Z vaší knihovny' : 'Přidat první fotku',
+          heroOpen: () => f ? (lib.some(p => p.id === f.id) ? this.setState({ lb: f.id }) : this.goTab('memories')) : shown.length ? this.setState({ lb:shown[0].id }) : this.setState({ sheet:'upload' }),
           homeStats: [
             knihovna,
             { label: 'Návrhy', value: String(DN.navrhy.length), meta: DN.navrhy.length ? 'z vašich fotek a deníku' : 'nic nečeká', color: 'var(--g-mag)', go: () => { this.setState({ tab: 'more' }); this.push('inbox'); } },
@@ -15998,8 +16111,8 @@ class Component extends DCLogic {
 
       // ── kalendář akcí ──
       calMonthLabel: monthGrid(s.calMonth).label,
-      calPrev: () => this.setState({ calMonth: s.calMonth - 1 }),
-      calNext: () => this.setState({ calMonth: s.calMonth + 1 }),
+      calPrev: () => this.calPosun(-1),
+      calNext: () => this.calPosun(1),
       calDnes: () => this.setState({ calMonth: 0, calSel: this.dnesIso(), calDay: this.dnes().getDate() }),
       calGrid: monthGrid(s.calMonth).cells.map(c => {
         const isAug = c.inMonth;
@@ -16024,8 +16137,16 @@ class Component extends DCLogic {
         const iso = this.calVybrany();
         const ph = cycPhaseOf(iso);
         const rows = this.calUdalosti(iso).map(e => ({
-          title: e[1], meta: CAL_KIND[e[2]][0] + ' · ' + e[3], icon: CAL_KIND[e[2]][1], color: CAL_KIND[e[2]][2],
-          go: () => { if (e[2] === 'ukol') { this.setState({ tab: 'more', stack: [] }); this.push('tasks'); } else if (e[2] === 'cesta') { const den = (DAYS.filter(d => d[3] === iso)[0] || DAYS[0] || [''])[0]; if (!den) { this.toast('Z toho dne zatím žádné fotky nejsou', { icon: 'ph-camera', silent: true }); return; } this.setState({ dayId: den, tab: 'memories', stack: [] }); this.push('day'); } else { this.setState({ secId: 'weekly', secTab: 0, tab: 'more', stack: [] }); this.push('sec'); } }
+          title: e[1], meta: CAL_KIND[e[2]][0] + ' · ' + e[3] + (e[4]?.done ? ' · hotovo' : ''), icon: CAL_KIND[e[2]][1], color: CAL_KIND[e[2]][2],
+          go: () => {
+            if (e[2] === 'ukol') return this.push('tasks');
+            if (e[2] === 'vyroci') return this.openRoute('x-milniky');
+            if (e[2] === 'cesta') return this.goTab('trips');
+            this._calDetail = this._calDetail === e[4]?.id ? null : e[4]?.id;
+            this.forceUpdate();
+          },
+          detail: e[4]?.id && e[4].id === this._calDetail
+            ? [e[4].who, e[4].remind, e[4].note].filter(Boolean).join(' · ') || 'Bez poznámky' : ''
         }));
         if (ph) rows.push({
           title: PHASES[ph][0], meta: 'Cyklus · ' + (cycDayNo(iso) ? cycDayNo(iso) + '. den' : 'odhad'),
@@ -16034,7 +16155,7 @@ class Component extends DCLogic {
         });
         return rows;
       })(),
-      calDayEmpty: this.calUdalosti(this.calVybrany()).length === 0,
+      calDayEmpty: this.calUdalosti(this.calVybrany()).length === 0 && !cycPhaseOf(this.calVybrany()),
       calLegend: Object.keys(CAL_KIND).map(k => ({ label: CAL_KIND[k][0], color: CAL_KIND[k][2], icon: CAL_KIND[k][1] })),
       // U dvojice akce k vybranému dni (dřív úkol bez data, ve dni se neobjevil).
       calAdd: () => { this.setState({ sheet: 'add', addKind: this.galerieNaServeru() ? 'event' : 'task', addA: '', addB: '' }); },

@@ -6,6 +6,7 @@ use App\Models\CalendarEvent;
 use App\Models\GallerySpace;
 use App\Models\LifeEvent;
 use App\Models\SharedTodo;
+use App\Services\Auth\PristupDoGalerie;
 use App\Support\Cas;
 use App\Support\Tabulky;
 use Carbon\CarbonImmutable;
@@ -97,7 +98,8 @@ class Planovani implements MaPrazdneKolekce, PoskytovatelObsahu
 
     public function kolekce(GallerySpace $prostor): array
     {
-        $jmena = $this->jmena($prostor);
+        // Keep the names identical to PlanovaniVeStavu::jmenaDvojice on write.
+        $jmena = app(PristupDoGalerie::class)->dvojice($prostor)->pluck('name', 'id')->all();
 
         if (Tabulky::je('shared_todo_lists')) {
             $this->seznamyUkolu = DB::table('shared_todo_lists')
@@ -123,19 +125,7 @@ class Planovani implements MaPrazdneKolekce, PoskytovatelObsahu
     }
 
     /**
-     * Kdo je kdo. Prototyp píše jména, ne čísla.
-     *
-     * @return array<int, string>
-     */
-    private function jmena(GallerySpace $prostor): array
-    {
-        return $prostor->members()
-            ->pluck('users.name', 'users.id')
-            ->all();
-    }
-
-    /**
-     * Kalendář: `{ y, m, d, time, t, kind, who, note, remind, album }`.
+     * Kalendář: `{ y, m, d, time, endLocal?, t, kind, who, note, remind, album }`.
      *
      * Měsíc je **od nuly** — prototyp ho tak čte i zapisuje (`m: +p[1] - 1`).
      *
@@ -144,11 +134,6 @@ class Planovani implements MaPrazdneKolekce, PoskytovatelObsahu
      */
     private function udalosti(GallerySpace $prostor, array $jmena): array
     {
-        $ucastnici = $this->ucastnici($prostor);
-        $pripomenuti = $this->pripomenuti($prostor);
-        // Prototyp album pozná podle identifikátoru, který mu posílá knihovna.
-        $alba = DB::table('albums')->where('gallery_space_id', $prostor->id)->pluck('uuid', 'id')->all();
-
         /*
          * Minulost a budoucnost zvlášť.
          *
@@ -159,7 +144,9 @@ class Planovani implements MaPrazdneKolekce, PoskytovatelObsahu
         // Půlnoc dvojice, ne serveru: po pražské půlnoci by dnešní události
         // spadly mezi „minulé" a kalendář by začínal zítřkem.
         $ted = Cas::dnes();
-        $dotaz = fn () => CalendarEvent::where('gallery_space_id', $prostor->id)->where('is_private', false);
+        $dotaz = fn () => CalendarEvent::where('gallery_space_id', $prostor->id)
+            ->where('is_private', false)
+            ->where('status', '!=', 'cancelled');
         $minule = $dotaz()
             ->where('starts_at', '>=', $ted->subDays(self::DNU_ZPET))
             // Ostře menší: půlnoční událost dneška patří jen do budoucích.
@@ -174,7 +161,20 @@ class Planovani implements MaPrazdneKolekce, PoskytovatelObsahu
             ->limit(self::UDALOSTI_VPRED)
             ->get();
 
-        return $minule->reverse()->concat($budouci)
+        $udalosti = $minule->reverse()->concat($budouci);
+        if ($udalosti->isEmpty()) {
+            return [];
+        }
+
+        // Limit related records to the events the calendar can actually show.
+        $id = $udalosti->pluck('id')->all();
+        $ucastnici = $this->ucastnici($id, array_keys($jmena));
+        $pripomenuti = $this->pripomenuti($id);
+        $alba = DB::table('albums')->where('gallery_space_id', $prostor->id)
+            ->whereIn('id', $udalosti->pluck('album_id')->filter()->unique())
+            ->whereNull('deleted_at')->pluck('uuid', 'id')->all();
+
+        return $udalosti
             ->map(function (CalendarEvent $e) use ($jmena, $ucastnici, $pripomenuti, $alba) {
                 $kdy = CarbonImmutable::parse($e->starts_at);
 
@@ -185,6 +185,7 @@ class Planovani implements MaPrazdneKolekce, PoskytovatelObsahu
                     'm' => $kdy->month - 1,
                     'd' => $kdy->day,
                     'time' => $e->all_day ? '' : $kdy->format('G:i'),
+                    'endLocal' => $e->ends_at?->format('Y-m-d\TH:i'),
                     't' => $e->title,
                     'kind' => $this->druh((string) $e->type),
                     // Co to byla za společnou věc. Účet radosti podle toho
@@ -225,13 +226,15 @@ class Planovani implements MaPrazdneKolekce, PoskytovatelObsahu
     /**
      * Účastníci událostí — jedním dotazem.
      *
+     * @param  list<int>  $udalosti
+     * @param  list<int>  $clenove
      * @return array<int, list<int>>
      */
-    private function ucastnici(GallerySpace $prostor): array
+    private function ucastnici(array $udalosti, array $clenove): array
     {
         return DB::table('event_participants as u')
-            ->join('calendar_events as e', 'e.id', '=', 'u.event_id')
-            ->where('e.gallery_space_id', $prostor->id)
+            ->whereIn('u.event_id', $udalosti)
+            ->whereIn('u.user_id', $clenove)
             ->get(['u.event_id', 'u.user_id'])
             ->groupBy('event_id')
             ->map(fn (Collection $r) => $r->pluck('user_id')->map(fn ($i) => (int) $i)->all())
@@ -245,9 +248,10 @@ class Planovani implements MaPrazdneKolekce, PoskytovatelObsahu
      * `týden předem`); databáze drží přesný okamžik, takže se z rozdílu vybere
      * ta nejbližší.
      *
+     * @param  list<int>  $udalosti
      * @return array<int, string>
      */
-    private function pripomenuti(GallerySpace $prostor): array
+    private function pripomenuti(array $udalosti): array
     {
         if (! Tabulky::je('event_reminders')) {
             return [];
@@ -263,7 +267,7 @@ class Planovani implements MaPrazdneKolekce, PoskytovatelObsahu
 
         return DB::table('event_reminders as p')
             ->join('calendar_events as e', 'e.id', '=', 'p.event_id')
-            ->where('e.gallery_space_id', $prostor->id)
+            ->whereIn('e.id', $udalosti)
             ->orderBy('p.remind_at')
             ->get(array_merge(['p.event_id', 'p.remind_at', 'e.starts_at'], $puvodni ? ['p.original_remind_at'] : []))
             ->groupBy('event_id')
@@ -521,20 +525,31 @@ class Planovani implements MaPrazdneKolekce, PoskytovatelObsahu
          */
         $ja = auth()->id();
 
-        return LifeEvent::where('gallery_space_id', $prostor->id)
-            /*
-             * Soukromá událost druhého se do stopy nedostane.
-             *
-             * `CalendarEvent` zapisuje do stopy každou novou událost i s názvem —
-             * i tu soukromou. Kalendář ji druhému skryje, ale „Co se změnilo"
-             * pak hlásilo „Přidal/a do kalendáře Tajná schůzka". Vlastní
-             * soukromá zůstává: tomu, kdo ji založil, nic neprozrazuje.
-             */
-            ->whereNot(fn ($q) => $q->where('kind', 'like', 'calendar.event%')
-                ->whereExists(fn ($e) => $e->from('calendar_events')
-                    ->whereColumn('calendar_events.id', 'life_events.subject_id')
-                    ->where('calendar_events.is_private', true)
-                    ->when($ja !== null, fn ($m) => $m->where('calendar_events.created_by', '!=', $ja))))
+        // A log entry keeps its original title even when its source becomes private
+        // or is deleted. Check the current source in this space before limiting the feed.
+        $stopa = LifeEvent::where('gallery_space_id', $prostor->id);
+        foreach ([
+            'calendar.event%' => ['calendar_events', 'is_private', false, 'created_by'],
+            'milestone.%' => ['relationship_milestones', 'visibility', 'shared', 'created_by'],
+            'gift.%' => ['gift_ideas', 'visibility', 'shared', 'private_to_user_id'],
+        ] as $druh => [$tabulka, $sloupec, $sdilene, $vlastnik]) {
+            if (! Tabulky::sloupec($tabulka, $sloupec) || ! Tabulky::sloupec($tabulka, $vlastnik)) {
+                $stopa->where('kind', 'not like', $druh);
+
+                continue;
+            }
+
+            $stopa->where(fn ($q) => $q->where('kind', 'not like', $druh)
+                ->orWhereExists(fn ($zdroj) => $zdroj->selectRaw('1')->from($tabulka)
+                    ->whereColumn($tabulka.'.id', 'life_events.subject_id')
+                    ->whereColumn($tabulka.'.gallery_space_id', 'life_events.gallery_space_id')
+                    ->where(fn ($vidi) => $vidi
+                        ->where(fn ($oba) => $oba->where($sloupec, $sdilene)
+                            ->when($tabulka === 'gift_ideas', fn ($d) => $d->whereNull('private_to_user_id')))
+                        ->when($ja !== null, fn ($moje) => $moje->orWhere($vlastnik, $ja)))));
+        }
+
+        return $stopa
             ->orderByDesc('created_at')
             ->limit(self::UDALOSTI)
             ->get()

@@ -4,14 +4,11 @@
 // signálu — přes Background Sync, i když je aplikace zavřená.
 const VERSION = 'v4';
 const SHELL = 'galerie-shell-' + VERSION;
-const DATA = 'galerie-data-' + VERSION;
+const DATA = 'galerie-data-private-' + VERSION;
+let sessionGeneration = 0;
 const QUEUE_DB = 'galerie-queue';
 
-// Skořápka: dokument, moduly a fonty. Bez nich by aplikace offline nenaběhla.
-// Do skořápky patří jen to, co se nemění při každé editaci: náhradní obrazovka,
-// manifest a ikony. Autorské soubory (dokument, support.js, galerie-*.js) se
-// berou vždycky ze sítě a do paměti se ukládají jen jako záložka pro offline —
-// jinak by uživatel po každé změně viděl o jedno načtení starší verzi.
+// Only public files belong in the shell. The main HTML includes session data.
 const SHELL_FILES = [
   'offline.html',
   'manifest.webmanifest',
@@ -21,13 +18,16 @@ const SHELL_FILES = [
 ];
 // Soubory, které se za vývoje mění — network-first. `mapa.html` taky: oprava
 // v ní (zprávy jen od galerie) nesmí čekat jedno načtení na starou kopii z paměti.
-const LIVE_RE = /(\.dc\.html|support\.js|galerie-[\w-]+\.js|image-slot\.js|sw\.js|mapa\.html)$/;
+const LIVE_RE = /^\/(support\.js|galerie-[\w-]+\.(?:js|css|svg)|image-slot\.js|mapa\.html)$/;
+
+async function refreshShell() {
+  const shell = await caches.open(SHELL);
+  await Promise.all(SHELL_FILES.map(f => shell.add(new Request(f, { cache: 'reload', credentials: 'omit', redirect: 'error' })).catch(() => {})));
+}
 
 self.addEventListener('install', e => {
   e.waitUntil((async () => {
-    const c = await caches.open(SHELL);
-    // Jednotlivě, aby jeden chybějící soubor neshodil celou instalaci.
-    await Promise.all(SHELL_FILES.map(f => c.add(new Request(f, { cache: 'reload' })).catch(() => {})));
+    await refreshShell();
     self.skipWaiting();
   })());
 });
@@ -36,7 +36,8 @@ self.addEventListener('activate', e => {
   e.waitUntil((async () => {
     const keep = [SHELL, DATA];
     const names = await caches.keys();
-    await Promise.all(names.filter(n => keep.indexOf(n) < 0).map(n => caches.delete(n)));
+    await Promise.all(names.filter(n => /^galerie-(shell|data)-/.test(n) && !keep.includes(n)).map(n => caches.delete(n)));
+    await refreshShell();
     await self.clients.claim();
   })());
 });
@@ -94,7 +95,7 @@ function slozZapisy(starsi, novejsi) {
           : b[k][s];
       });
       data[k] = spojene;
-    } else if ((k === '__odebrane' || k === 'xRows') && mapa(a[k]) && mapa(b[k])) {
+    } else if ((k === '__odebrane' || k === 'xRows' || k === 'evDoneMap') && mapa(a[k]) && mapa(b[k])) {
       data[k] = Object.assign({}, a[k], b[k]);
     } else {
       data[k] = b[k];
@@ -191,7 +192,66 @@ self.addEventListener('sync', e => { if (e.tag === 'galerie-patch') e.waitUntil(
 self.addEventListener('periodicsync', e => { if (e.tag === 'galerie-refresh') e.waitUntil(flush()); });
 self.addEventListener('message', e => {
   if (e.data && e.data.type === 'galerie-flush') e.waitUntil(flush(e.data.auth || null, e.data.ucet ? String(e.data.ucet) : null));
+  if (e.data && e.data.type === 'galerie-clear-data') {
+    sessionGeneration++;
+    e.waitUntil(caches.delete(DATA));
+  }
 });
+
+// Never persist an Authorization header in the read cache or reuse a cookie-only key.
+// Cache API does not enforce Cache-Control itself.
+async function dataKey(req) {
+  const auth = req.headers.get('Authorization');
+  if (!auth || !/^Bearer \S+$/i.test(auth) || req.cache === 'no-store') return null;
+  const bytes = new TextEncoder().encode(auth + '\n' + req.url);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return new Request(self.location.origin + '/.galerie-offline/' + Array.from(digest, b => b.toString(16).padStart(2, '0')).join(''));
+}
+
+function cacheableData(r) {
+  return r && r.status === 200 && !r.redirected
+    && /^application\/json\b/i.test(r.headers.get('Content-Type') || '')
+    && !/\bno-store\b/i.test(r.headers.get('Cache-Control') || '')
+    && /\bauthorization\b/i.test(r.headers.get('Vary') || '');
+}
+
+function cacheableAsset(r) {
+  return r && r.status === 200 && !r.redirected
+    && !/\b(private|no-store)\b/i.test(r.headers.get('Cache-Control') || '');
+}
+
+// API responses outside this list (including exports and attachments) always
+// go straight to the network. A URL alone is never permission to cache.
+function handleData(e, req, url) {
+    if (!/^\/api\/(state|data(\/[^/]+)?|mechanisms|admin|storage)$/.test(url.pathname)) return;
+    const generation = sessionGeneration;
+    e.respondWith((async () => {
+      const key = await dataKey(req).catch(() => null);
+      let r;
+      try {
+        r = await fetch(req);
+      } catch (err) {
+        const hit = key && await caches.match(key, { cacheName: DATA }).catch(() => null);
+        if (generation === sessionGeneration && cacheableData(hit)) return hit;
+        // A missing snapshot must not overwrite the client's pending local state.
+        return new Response(JSON.stringify({ offline: true }), { status: 503, headers: { 'Content-Type': 'application/json' } });
+      }
+      try {
+        if (generation !== sessionGeneration) return r;
+        if (key && cacheableData(r)) {
+          const c = await caches.open(DATA);
+          if (generation === sessionGeneration) await c.put(key, r.clone());
+        } else if (r.status === 401) {
+          await caches.delete(DATA);
+          sessionGeneration++;
+        } else if (key && (r.ok || r.status === 403 || r.status === 404)) {
+          const c = await caches.open(DATA);
+          await c.delete(key);
+        }
+      } catch (err) { /* A missing or full cache must not mask a successful network response. */ }
+      return r;
+    })());
+}
 
 self.addEventListener('fetch', e => {
   const req = e.request;
@@ -200,6 +260,7 @@ self.addEventListener('fetch', e => {
 
   // Zápisy do API: offline je uložíme do fronty a slíbíme doručení.
   if (req.method === 'PATCH' && url.pathname.indexOf('/api/state') >= 0) {
+    if (url.pathname !== '/api/state') return;
     e.respondWith((async () => {
       const clone = req.clone();
       try {
@@ -224,48 +285,48 @@ self.addEventListener('fetch', e => {
   // odpověď 206), kterou paměť uložit neumí (`put` ji odmítne), a přehrávání
   // přes worker je v Safari známý zdroj černého přehrávače. Podepsané adresy
   // si prohlížeč drží v HTTP mezipaměti sám (`private, max-age`).
-  if (/^\/api\/(media\/[^/]+\/(thumb|video|raw)|chat\/[^/]+\/nahled)$/.test(url.pathname)) return;
+  if (/^\/api\/(media|chat)\/[^/]+\/(thumb|raw|nahled|obrazek|video)$|\/api\/v1\/voice-notes\/[^/]+\/stream$|^\/files\//.test(url.pathname)) return;
   // Archiv sady k tisku taky: ZIP s originály by v paměti workeru ležel celý
   // a offline by místo něj přišel JSON.
   if (/^\/api\/k-tisku\/sady\/[^/]+\/archiv$/.test(url.pathname)) return;
 
-  // Data z API: nejdřív síť, kopie do paměti; offline se podá poslední známý stav.
+  // Filter API requests only; navigation and public assets have their own rules below.
   if (url.pathname.indexOf('/api/') >= 0) {
+    return handleData(e, req, url);
+  }
+
+  if (/^\/s\//.test(url.pathname) || req.headers.get('X-Inertia') || req.headers.has('Authorization')) return;
+
+  // Never cache a navigation. A page may contain a name, email or CSRF token.
+  if (req.mode === 'navigate') {
     e.respondWith((async () => {
       try {
-        const r = await fetch(req);
-        const c = await caches.open(DATA);
-        c.put(req, r.clone());
-        return r;
+        return await fetch(req, { cache: 'no-store' });
       } catch (err) {
-        const hit = await caches.match(req);
-        return hit || new Response(JSON.stringify({ data: {}, rev: 0, offline: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        try {
+          return await fetch(url.href, { credentials: 'same-origin' });
+        } catch (retryError) {
+          const fallback = await caches.match('offline.html', { cacheName: SHELL }).catch(() => null);
+          return fallback || new Response('Bez připojení', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+        }
       }
     })());
     return;
   }
 
-  // Dokument a autorské soubory: nejdřív síť, paměť je jen záložka pro offline.
-  // Klíč do paměti je URL bez dotazu, aby se verzované adresy nehromadily —
-  // ale čte se z něj teprve tehdy, když síť selže.
-  const live = req.mode === 'navigate' || LIVE_RE.test(url.pathname);
-  if (live) {
+  if (LIVE_RE.test(url.pathname)) {
     e.respondWith((async () => {
       const bare = new Request(url.origin + url.pathname, { credentials: 'same-origin' });
       try {
         const r = await fetch(req, { cache: 'no-store' });
-        if (r.ok && url.pathname.indexOf('/sw.js') < 0) {
-          const c = await caches.open(SHELL);
-          c.put(bare, r.clone());
+        if (cacheableAsset(r)) {
+          const copy = r.clone();
+          await caches.open(SHELL).then(c => c.put(bare, copy)).catch(() => {});
         }
         return r;
       } catch (err) {
-        const hit = await caches.match(bare);
+        const hit = await caches.match(bare, { cacheName: SHELL }).catch(() => null);
         if (hit) return hit;
-        if (req.mode === 'navigate') {
-          const off = await caches.match('offline.html');
-          if (off) return off;
-        }
         return new Response('', { status: 504 });
       }
     })());
@@ -273,17 +334,21 @@ self.addEventListener('fetch', e => {
   }
 
   // Zbytek (ikony, manifest, fonty, design systém): nejdřív z paměti.
+  if (!/^\/((_ds|build|icons|fonts)\/|favicon\.ico$|manifest\.webmanifest$)/.test(url.pathname)) return;
   e.respondWith((async () => {
-    const hit = await caches.match(req, { ignoreSearch: true });
-    if (hit) {
-      fetch(req).then(r => { if (r.ok) caches.open(SHELL).then(c => c.put(req, r)); }).catch(() => {});
+    const hit = await caches.match(req, { ignoreSearch: true, ignoreVary: true }).catch(() => null);
+    if (cacheableAsset(hit)) {
+      const stari = Date.now() - Date.parse(hit.headers.get('Date') || '');
+      if (!(stari >= 0 && stari < 60000)) {
+        e.waitUntil(fetch(req).then(r => cacheableAsset(r) && caches.open(SHELL).then(c => c.put(req, r))).catch(() => {}));
+      }
       return hit;
     }
     try {
       const r = await fetch(req);
-      if (r.ok) {
-        const c = await caches.open(SHELL);
-        c.put(req, r.clone());
+      if (cacheableAsset(r)) {
+        const copy = r.clone();
+        await caches.open(SHELL).then(c => c.put(req, copy)).catch(() => {});
       }
       return r;
     } catch (err) {

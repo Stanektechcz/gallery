@@ -1,0 +1,171 @@
+/* Sdílené vizuální prvky, nezávislé na velikosti obrazovky. */
+:is(.duo-shell,.duo-phone) {
+  --duo-landscape: #453e70 url("galerie-hory.svg") center / cover no-repeat;
+  --duo-shadow: 0 4px 16px #211d4710;
+  --duo-radius: 20px;
+  --duo-gap: clamp(14px,1.5vw,26px);
+  --duo-primary: #5846ce;
+  font-variant-numeric: tabular-nums;
+  -webkit-tap-highlight-color: transparent;
+}
+:is(.duo-shell,.duo-phone)[data-theme=light] {
+  --g-bg:#f7f7fc; --g-ink:#211e36; --g-ink2:#534f69; --g-ink3:#6c6780;
+  --g-acc:#5943ca; --g-acc-soft:#eeebff; --g-acc-deep:#4730ba;
+  --g-panel:#f1f0f9; --g-line:#e4e2ed; --g-line2:#33295816; --g-sel:#e7e2ff;
+}
+:is(.duo-shell,.duo-phone)[data-theme=dark] {
+  --g-bg:#151422; --g-raise:#1d1c2c; --g-panel:#292739; --g-ink:#faf9ff;
+  --g-ink2:#d5d3e2; --g-ink3:#b8b5cc; --g-line:#39374c; --g-line2:#ffffff1a;
+  --g-acc:#b9adff; --g-acc-soft:#3c345d; --g-acc-deep:#d0c8ff;
+  --duo-shadow:0 6px 24px #0001;
+}
+:is(.duo-shell,.duo-phone) :is(button,input,textarea,select,.btn) {font-family:inherit!important}
+:is(.duo-shell,.duo-phone) .btn {border-radius:11px; font-size:14px; font-weight:600; min-height:38px}
+:is(.duo-shell,.duo-phone) .btn-primary {background:var(--duo-primary);color:white}
+:is(.duo-shell,.duo-phone) :is(input:not([type=checkbox],[type=radio],[type=range],[type=color]),textarea,select) {border-radius:10px!important}
+:is(.duo-shell,.duo-phone) :focus-visible {outline:3px solid var(--g-acc);outline-offset:2px}
+.duo-shell #obsah>header {border-bottom:1px solid var(--g-line);margin-bottom:14px}
+.duo-shell #obsah>header>button {border-radius:10px!important}
+.duo-shell>aside nav button {border-radius:10px!important; min-height:38px}
+.duo-shell>aside nav button[aria-current=page] {background:var(--g-acc-soft)!important; color:var(--g-acc-deep)!important;font-weight:600}
+.duo-shell .duo-home {padding:4px var(--pad-x) 74px}
+.duo-dateline,.duo-heading,.duo-foot,.duo-actions button,.duo-foot button,.duo-latest,.duo-switch,.duo-info {
+  display:flex; align-items:center; gap:9px;
+}
+.duo-dateline {flex-wrap:wrap;justify-content:space-between;font-size:15px;color:var(--g-ink2);margin-bottom:14px}
+.duo-dateline span:first-child {font-weight:600;color:var(--g-ink)}
+.duo-lead {display:grid;grid-template-columns:minmax(0,1.3fr) minmax(365px,1fr);gap:var(--duo-gap)}
+.duo-hero,.duo-agenda,.duo-rules,.duo-tiles>div,.duo-stats button {
+  border-radius:var(--duo-radius);box-shadow:var(--duo-shadow);min-width:0;
+}
+:where(.duo-hero,.duo-latest,.duo-actions button,.duo-agenda button,.duo-rules button) {
+  cursor:pointer; padding:0; border:0; background:transparent; color:inherit; font:inherit;
+  transition:background-color .15s, color .15s, box-shadow .15s;
+}
+.duo-hero {
+  isolation:isolate; display:flex; align-items:flex-end; overflow:hidden; position:relative;
+  text-align:left; width:100%; min-height:340px; color:white; background-size:cover!important; background-position:center!important;
+}
+.duo-hero::before {content:"";position:absolute;inset:0;background:linear-gradient(180deg,transparent 22%,#16112c26 45%,#120c26de 100%);z-index:-1}
+.duo-caption {display:grid;color:#fff;gap:9px;padding:clamp(22px,2.4vw,48px);font-size:16px;line-height:1.35;overflow-wrap:anywhere}
+.duo-caption strong {font-weight:600;font-size:clamp(29px,2.7vw,46px);line-height:1.12;letter-spacing:-.03em}
+.duo-caption i {vertical-align:middle;margin-left:4px}
+.duo-kicker {font-size:12px;letter-spacing:.13em;text-transform:uppercase;font-weight:600}
+.duo-agenda,.duo-rules,.duo-tiles>div {background:var(--g-raise); border:1px solid var(--g-line);padding:clamp(16px,1.45vw,26px)}
+.duo-agenda {display:flex;flex-direction:column;gap:14px}
+.duo-heading {flex-wrap:wrap;min-height:32px}
+.duo-heading h2 {margin:0;color:var(--g-ink);line-height:1.2;font-family:inherit;font-weight:600;font-size:23px;letter-spacing:-.02em}
+.duo-heading>span {color:var(--g-ink2);margin-left:auto;font-size:14px}
+.duo-heading .duo-clear {padding:7px 10px; background:var(--g-acc-soft); color:var(--g-acc);border-radius:9px;font-size:14px;font-weight:600}
+.duo-days {display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px}
+.duo-days .duo-day {color:var(--g-ink2);background:var(--g-bg);display:grid;justify-items:center;align-content:center;gap:2px;min-height:66px; border-radius:13px;font-size:13px}
+.duo-day strong {font-size:18px;font-weight:600;line-height:1.25}
+.duo-days .today {background:var(--g-acc-soft);color:var(--g-acc-deep)}
+.duo-days .selected,.duo-foot .duo-new {background:var(--duo-primary);color:white}
+.duo-day::after {content:"";width:5px;height:5px;border-radius:50%}
+.duo-day.marked::after {background:currentColor}
+.duo-rows {flex:1; min-height:163px; max-height:218px; overflow-y:auto;scrollbar-width:thin}
+.duo-rows .duo-entry {width:100%;display:grid;grid-template-columns:auto minmax(0,1fr) auto; gap:11px;align-items:center;text-align:left;padding:9px 3px}
+.duo-entry+.duo-entry {border-top:1px solid var(--g-line2)}
+.duo-entry>i,.duo-actions i {display:inline-block;text-align:center;line-height:37px;color:var(--g-acc);background:var(--g-acc-soft);font-size:21px;border-radius:11px;width:37px;height:37px;flex:none}
+.duo-actions .ph-duotone::before,.duo-entry .ph-duotone::before {vertical-align:middle}
+.duo-task>i {color:var(--g-ok);background:var(--g-ok-soft)}
+.duo-anniversary>i {color:var(--g-mag);background:var(--g-mag-soft)}
+.duo-entry strong {font-size:16px;font-weight:600;overflow-wrap:anywhere}
+.duo-entry small {font-size:13px;display:block;color:var(--g-ink2);margin-top:2px}
+.duo-stamp {text-align:right;font-size:14px;color:var(--g-ink2)}
+.duo-empty {min-height:150px;display:grid;place-content:center;justify-items:center;gap:6px;color:var(--g-ink2);font-size:15px}
+.duo-empty i {font-size:36px;color:var(--g-acc)}
+.duo-empty strong {color:var(--g-ink);font-size:18px}
+.duo-load {font-size:15px;color:var(--g-ink2);display:flex;align-items:center;justify-content:space-between;gap:4px;flex-wrap:wrap;padding:6px}
+.duo-load button {padding:10px;color:var(--g-acc);background:var(--g-acc-soft);border-radius:10px;font-weight:600}
+.duo-foot button {flex:1;justify-content:center;min-height:44px;font-size:15px;font-weight:600;border-radius:12px}
+.duo-foot button:not(.duo-new) {background:var(--g-panel);color:var(--g-ink)}
+.duo-actions {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:var(--duo-gap) 0}
+@media (min-width:1670px) { .duo-shell .duo-actions {grid-template-columns:repeat(8,minmax(0,1fr))} }
+.duo-actions button,.duo-latest {background:var(--g-raise);border:1px solid var(--g-line);border-radius:14px;padding:10px;text-align:left;font-size:15px;font-weight:500;line-height:1.22}
+.duo-latest {width:100%;flex-wrap:wrap;padding:16px}
+.duo-latest span {margin-left:auto;font-size:14px;color:var(--g-ink2)}
+.duo-edit {margin:28px 0 16px}
+.duo-tiles {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));align-items:start;gap:var(--duo-gap)}
+.duo-tiles>div {overflow-wrap:anywhere}
+.duo-rules {margin-bottom:26px}
+.duo-rules .duo-heading {justify-content:space-between;margin-bottom:10px}
+.duo-rule {display:grid;grid-template-columns:1fr auto;align-items:center;gap:12px;padding:17px 0;border-top:1px solid var(--g-line);overflow-wrap:anywhere}
+.duo-rule h3 {margin:0;font:inherit;font-weight:600;font-size:18px}
+.duo-rule p {margin:5px 0 10px;max-width:76ch;font-size:15px;line-height:1.45;color:var(--g-ink2)}
+.duo-info {color:var(--g-ink2);font-size:13px;flex-wrap:wrap}
+.duo-info span:first-child {background:var(--g-panel);border-radius:8px;padding:5px 8px}
+.duo-rule .duo-switch {font-size:14px;font-weight:600;padding:10px 0;min-width:118px}
+.duo-switch::before {content:"";width:44px;height:26px;border-radius:20px;background:radial-gradient(circle at 13px center,white 9px,transparent 10px) #747186}
+.duo-switch.enabled::before {background:radial-gradient(circle at 31px center,white 9px,transparent 10px) var(--duo-primary)}
+.duo-rules button:disabled {opacity:.65;cursor:progress}
+.duo-rules [role=alert] {padding:12px;background:var(--g-warn-soft);color:var(--g-warn);border-radius:10px}
+.duo-rules [role=status]:not(:empty) {padding:0 0 10px;color:var(--g-ink2);font-size:14px}
+.duo-month {grid-template-columns:repeat(7,minmax(0,1fr))!important}
+.duo-month>button {box-shadow:inset 0 0 0 1px var(--g-line2)}
+.duo-month>button:hover {background:var(--g-acc-soft)!important}
+:is(.duo-month,.duo-week)>* {min-width:0;border-radius:12px!important;overflow-wrap:anywhere}
+.duo-calendar [role=button] {border-radius:10px!important}
+.duo-shell [data-screen-label="Zámek aplikace"],.duo-phone [data-screen-label="Mobil — Zámek"] {
+  background:radial-gradient(ellipse at 75% 0%,var(--g-acc-soft),transparent 65%),var(--g-bg)!important;
+  overflow:auto;overscroll-behavior:contain;
+}
+.duo-shell [data-screen-label="Zámek aplikace"]>div {
+  background:var(--g-raise);padding:30px;border-radius:24px;box-shadow:0 16px 70px #211a4d16;
+  border:1px solid var(--g-line);box-sizing:border-box;
+}
+.duo-shell [data-screen-label="Zámek aplikace"]>div>div:first-child {border-top:none!important;padding-top:0!important}
+.duo-shell:has([data-screen-label="Zámek aplikace"])>:is(#obsah,aside) {visibility:hidden}
+.duo-phone [data-screen-label="Mobil — Zámek"] {justify-content:safe center!important;padding-block:24px!important}
+.duo-phone [data-screen-label="Mobil — Zámek"]>* {flex-shrink:0}
+.duo-phone {--duo-inset:clamp(12px,4.4vw,24px);--duo-radius:17px}
+.duo-phone .duo-hero {width:calc(100% - 2 * var(--duo-inset));margin:auto;min-height:clamp(145px,44vw,235px);aspect-ratio:2}
+.duo-phone .duo-caption {padding:18px;gap:5px}
+.duo-phone .duo-caption strong {font-size:21px}
+.duo-phone .duo-agenda {margin:14px var(--duo-inset);padding:14px;gap:11px}
+.duo-phone .duo-heading h2 {font-size:21px}
+.duo-phone .duo-actions {margin:0 var(--duo-inset);grid-template-columns:1fr 1.15fr}
+.duo-phone .duo-stats button {border-radius:14px!important;background:var(--g-raise)!important}
+.duo-phone .duo-days {gap:3px}
+.duo-phone .duo-day {border-radius:10px;min-height:58px}
+.duo-phone .duo-entry strong {font-size:15px}
+.duo-phone .duo-rows {min-height:112px;max-height:180px}
+.duo-phone .duo-empty {min-height:112px}
+.duo-phone .duo-tabs {padding-bottom:max(10px,env(safe-area-inset-bottom))!important;border-top:1px solid var(--g-line)}
+.duo-phone .duo-tabs button {min-width:0}
+.duo-phone [data-screen-label="Mobil — Kalendář"] {padding-inline:var(--duo-inset)!important}
+.duo-phone [data-screen-label="Mobil — Kalendář"] [style*="repeat(7"] {grid-template-columns:repeat(7,minmax(0,1fr))!important}
+.duo-phone [data-screen-label="Mobil — Kalendář"] [style*="repeat(7"]>* {min-width:0}
+.duo-phone [data-screen-label="Mobil — Kalendář"] button {border-radius:11px!important}
+.duo-phone [data-screen-label="Mobil — Kalendář"] [style*="repeat(7"]>button {background-color:var(--g-bg);font-size:15px!important}
+.duo-phone :is(input,textarea,select):focus {font-size:16px!important}
+@media (max-width:1240px) {
+  .duo-week {grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr))!important}
+  .duo-actions {grid-template-columns:repeat(4,minmax(0,1fr))}
+}
+@media (max-width:960px) {
+  .duo-lead {grid-template-columns:1fr}
+  .duo-hero {min-height:245px}
+  .duo-actions {grid-template-columns:repeat(auto-fit,minmax(152px,1fr))}
+  .duo-tiles>div {grid-column:1/-1!important}
+}
+@media (max-width:640px) {
+  .duo-rule {grid-template-columns:minmax(0,1fr);gap:3px}
+  .duo-rules {padding:14px}
+  .duo-rules .duo-heading h2 {font-size:19px}
+}
+@media (max-width:370px) {
+  .duo-phone .duo-actions button {padding:8px;font-size:14px;gap:6px}
+  .duo-phone .duo-actions i {width:28px;height:32px}
+  .duo-phone .duo-agenda {padding:11px}
+  .duo-phone .duo-foot button {gap:5px;font-size:14px}
+}
+@media (hover:hover) {
+  :is(.duo-entry,.duo-actions button,.duo-latest,.duo-day:not(.selected)):hover {background:var(--g-acc-soft)}
+  .duo-actions button:hover,.duo-hero:hover {box-shadow:0 6px 20px #31226326}
+  .duo-foot button:hover,.duo-switch:hover {filter:brightness(.93)}
+}
+@media (prefers-reduced-motion:reduce) {
+  :is(.duo-shell,.duo-phone) * {transition:none!important;animation-duration:.01ms!important;scroll-behavior:auto!important}
+}

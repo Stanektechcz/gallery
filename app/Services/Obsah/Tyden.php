@@ -786,6 +786,7 @@ class Tyden implements MaPrazdneKolekce, PoskytovatelObsahu
             DB::table('calendar_events')
                 ->where('gallery_space_id', $prostor->id)
                 ->where('is_private', false)
+                ->whereNotIn('status', ['completed', 'cancelled'])
                 ->where('starts_at', '>=', $pondeli)
                 ->where('starts_at', '<', $konec)
                 ->orderBy('starts_at')

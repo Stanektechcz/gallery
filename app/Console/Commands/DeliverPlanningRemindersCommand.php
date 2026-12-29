@@ -4,10 +4,10 @@ namespace App\Console\Commands;
 
 use App\Models\CalendarEvent;
 use App\Models\EventReminder;
-use App\Models\User;
 use App\Notifications\EventReminderNotification;
 use App\Notifications\GalleryNotification;
 use App\Services\Notifications\WebPushService;
+use App\Services\Planning\ReminderRecipientService;
 use App\Support\TrasyPrototypu;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
@@ -19,31 +19,38 @@ class DeliverPlanningRemindersCommand extends Command
 
     protected $description = 'Deliver due calendar reminders and release due time capsules.';
 
-    public function handle(): int
+    public function handle(ReminderRecipientService $recipients): int
     {
-        $reminders = EventReminder::with('event')->where('status', 'pending')->where('remind_at', '<=', now())
-            ->orderBy('remind_at')->limit((int) $this->option('limit'))->get();
+        $limit = max(1, (int) $this->option('limit'));
+        $reminders = EventReminder::where('status', 'pending')->where('remind_at', '<=', now())
+            ->orderBy('remind_at')->orderBy('id')->limit($limit)->get();
 
         foreach ($reminders as $reminder) {
-            $claimed = EventReminder::whereKey($reminder->id)->where('status', 'pending')->update(['status' => 'processing', 'updated_at' => now()]);
+            $claimed = EventReminder::whereKey($reminder->id)->where('status', 'pending')
+                ->where('event_id', $reminder->event_id)->where('channel', $reminder->channel)
+                ->where('remind_at', $reminder->remind_at)->where('user_id', $reminder->user_id)
+                ->update(['status' => 'processing', 'updated_at' => now()]);
             if (! $claimed) {
                 continue;
             }
             try {
-                $recipient = $reminder->user ?: $reminder->event?->creator;
-                if (! $recipient || ! $reminder->event) {
-                    throw new \RuntimeException('Chybí příjemce nebo akce.');
+                $event = $reminder->event;
+                $recipient = $event ? $recipients->forEvent($event, $reminder->user_id) : null;
+                if (! $recipient || $this->alreadyHandled($reminder, $event)) {
+                    $reminder->update(['status' => 'dismissed', 'dismissed_at' => now(), 'last_error' => null]);
+
+                    continue;
                 }
-                $recipient->notify(new EventReminderNotification($reminder->event, $reminder->channel, $reminder->id));
+                $recipient->notify(new EventReminderNotification($event, $reminder->channel, $reminder->id));
 
                 // Push is the convenience on top: the in-app notification above is the
                 // reliable channel, so a push failure must never fail the reminder.
                 app(WebPushService::class)->sendToUser($recipient, [
-                    'title' => $reminder->event->title ?: 'Připomínka',
-                    'body' => $this->pushBody($reminder->event),
+                    'title' => $event->is_private ? 'Soukromá připomínka' : ($event->title ?: 'Připomínka'),
+                    'body' => $event->is_private ? 'Podrobnosti najdete v kalendáři.' : $this->pushBody($event),
                     // Obrazovka aplikace (`TrasyPrototypu::url`); detail události adresu nemá.
                     'url' => TrasyPrototypu::url('calendar'),
-                    'tag' => 'event-'.$reminder->event->uuid,
+                    'tag' => 'event-'.$event->uuid,
                     // Připomínku si na tenhle čas nastavil sám — tiché hodiny ji nezastaví.
                     'i_v_tichu' => true,
                 ]);
@@ -56,40 +63,78 @@ class DeliverPlanningRemindersCommand extends Command
             }
         }
 
-        $todoReminders = collect();
+        $todoCount = 0;
         if (Schema::hasTable('shared_todos')) {
-            $todoReminders = DB::table('shared_todos')->whereNotIn('status', ['completed', 'cancelled'])
+            $dueTodos = DB::table('shared_todos')->whereNotIn('status', ['completed', 'cancelled'])
                 ->whereNull('calendar_event_id')->whereNotNull('remind_at')->where('remind_at', '<=', now())
-                ->where(fn ($query) => $query->whereNull('last_reminded_at')->orWhereColumn('last_reminded_at', '<', 'remind_at'))
-                ->orderBy('remind_at')->limit((int) $this->option('limit'))->get();
-            foreach ($todoReminders as $todo) {
-                $claimed = DB::table('shared_todos')->where('id', $todo->id)
-                    ->where(fn ($query) => $query->whereNull('last_reminded_at')->orWhereColumn('last_reminded_at', '<', 'remind_at'))
-                    ->update(['last_reminded_at' => now(), 'updated_at' => now()]);
-                if (! $claimed) {
+                ->where(fn ($query) => $query->whereNull('last_reminded_at')->orWhereColumn('last_reminded_at', '<', 'remind_at'));
+            foreach ((clone $dueTodos)->orderBy('remind_at')->orderBy('id')->cursor() as $todo) {
+                if ($todoCount >= $limit) {
+                    break;
+                }
+                $recipient = $recipients->member($todo->gallery_space_id, $todo->assigned_to ?? $todo->created_by);
+                if (! $recipient) {
                     continue;
                 }
-                $recipient = User::find($todo->assigned_to ?: $todo->created_by);
-                $recipient?->notify(new GalleryNotification('todo.reminder', 'Připomínka úkolu: '.$todo->title, TrasyPrototypu::url('x-plan'), '✅', ['todo_uuid' => $todo->uuid]));
+                $todoCount += DB::transaction(function () use ($dueTodos, $todo, $recipient): int {
+                    $claimed = (clone $dueTodos)->where('id', $todo->id)->where('assigned_to', $todo->assigned_to)
+                        ->where('gallery_space_id', $todo->gallery_space_id)->where('created_by', $todo->created_by)
+                        ->where('remind_at', $todo->remind_at)->where('updated_at', $todo->updated_at)
+                        ->update(['last_reminded_at' => now(), 'updated_at' => now()]);
+                    if ($claimed) {
+                        $recipient->notify(new GalleryNotification('todo.reminder', 'Připomínka úkolu: '.$todo->title, TrasyPrototypu::url('x-plan'), '✅', ['todo_uuid' => $todo->uuid]));
+                    }
+
+                    return $claimed;
+                });
             }
         }
 
-        $capsules = DB::table('time_capsules')->where('status', 'sealed')->where('deliver_at', '<=', now())->limit((int) $this->option('limit'))->get();
+        $capsuleCount = 0;
+        $capsules = DB::table('time_capsules')->where('status', 'sealed')->where('deliver_at', '<=', now())
+            ->orderBy('deliver_at')->orderBy('id')->cursor();
         foreach ($capsules as $capsule) {
-            if (! DB::table('time_capsules')->where('id', $capsule->id)->where('status', 'sealed')->update(['status' => 'delivered', 'delivered_at' => now(), 'updated_at' => now()])) {
+            if ($capsuleCount >= $limit) {
+                break;
+            }
+            $recipient = $recipients->member($capsule->gallery_space_id, $capsule->recipient_user_id ?? $capsule->created_by);
+            if (! $recipient) {
                 continue;
             }
-            $recipient = User::find($capsule->recipient_user_id ?: $capsule->created_by);
-            // Kapsle má v aplikaci vlastní obrazovku, ať je navázaná na událost, nebo ne.
-            $url = TrasyPrototypu::url('x-kapsle');
-            if ($recipient) {
-                $recipient->notify(new GalleryNotification('memory.capsule', "Časová kapsle je připravená: {$capsule->title}", $url, '💌', ['capsule_uuid' => $capsule->uuid]));
-            }
+            $capsuleCount += DB::transaction(function () use ($capsule, $recipient): int {
+                $claimed = DB::table('time_capsules')->where('id', $capsule->id)->where('status', 'sealed')
+                    ->where('gallery_space_id', $capsule->gallery_space_id)->where('created_by', $capsule->created_by)
+                    ->where('recipient_user_id', $capsule->recipient_user_id)->where('deliver_at', $capsule->deliver_at)
+                    ->where('updated_at', $capsule->updated_at)
+                    ->update(['status' => 'delivered', 'delivered_at' => now(), 'updated_at' => now()]);
+                if ($claimed) {
+                    $recipient->notify(new GalleryNotification('memory.capsule', "Časová kapsle je připravená: {$capsule->title}", TrasyPrototypu::url('x-kapsle'), '💌', ['capsule_uuid' => $capsule->uuid]));
+                }
+
+                return $claimed;
+            });
         }
 
-        $this->info("Zpracováno připomínek: {$reminders->count()}, úkolů: {$todoReminders->count()}, kapslí: {$capsules->count()}.");
+        $this->info("Zpracováno připomínek: {$reminders->count()}, úkolů: {$todoCount}, kapslí: {$capsuleCount}.");
 
         return self::SUCCESS;
+    }
+
+    /** A snooze moves remind_at, so the new delivery is distinct from the original one. */
+    private function alreadyHandled(EventReminder $reminder, CalendarEvent $event): bool
+    {
+        if (($event->metadata['kind'] ?? '') === 'shared_todo'
+            && DB::table('shared_todos')->where('gallery_space_id', $event->gallery_space_id)
+                ->where('calendar_event_id', $event->id)->whereIn('status', ['completed', 'cancelled'])->exists()) {
+            return true;
+        }
+
+        return EventReminder::where('event_id', $event->id)->where('id', '<', $reminder->id)
+            ->where('channel', $reminder->channel)->where('remind_at', $reminder->remind_at)
+            ->where(fn ($q) => $q->where('user_id', $reminder->user_id ?? $event->created_by)
+                ->when($reminder->user_id === null || (int) $reminder->user_id === (int) $event->created_by,
+                    fn ($owner) => $owner->orWhereNull('user_id')))
+            ->whereIn('status', ['processing', 'delivered', 'acknowledged'])->exists();
     }
 
     /**

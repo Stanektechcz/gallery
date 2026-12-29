@@ -200,7 +200,19 @@ class PlanovaniVeStavu
             return;
         }
 
-        $u->update([
+        // Při přesunu celé akce se přesune také její konec. Jinak by např.
+        // zítřejší výlet dál končil včera a plánovač by ho rovnou uzavřel.
+        $zmeny = [];
+        if ($u->starts_at && $u->starts_at->ne($zacatek)) {
+            if ($u->ends_at) {
+                $trvani = max(0, $u->ends_at->getTimestamp() - $u->starts_at->getTimestamp());
+                $zmeny['ends_at'] = $zacatek->addSeconds($trvani);
+            }
+            if ($zacatek->gte(Cas::dnes()) && ! empty($u->metadata['keep_open_after_end'])) {
+                $zmeny['metadata'] = array_diff_key($u->metadata, ['keep_open_after_end' => true]);
+            }
+        }
+        $u->update($zmeny + [
             'title' => Vejde::do($e['t'], 160),
             'description' => $e['note'] ?? null,
             'type' => $this->typ((string) ($e['kind'] ?? 'jine')),
@@ -457,13 +469,16 @@ class PlanovaniVeStavu
             $u = $this->udalost((string) $id, $prostor);
             $ma = $ano ? 'completed' : 'planned';
 
-            // Cizí stavy (`cancelled`, `confirmed`) se nepřepisují — prototyp
-            // o nich neví a nemá je proč rušit.
-            if (! $u || $u->status === $ma || ! in_array($u->status, ['planned', 'completed'], true)) {
+            if (! $u || $u->status === $ma || ! in_array($u->status, ['planned', 'confirmed', 'completed'], true)) {
                 continue;
             }
 
-            $u->update(['status' => $ma]);
+            $metadata = (array) $u->metadata;
+            unset($metadata['auto_completed_at'], $metadata['auto_completed_reason'], $metadata['keep_open_after_end']);
+            if (! $ano && ($u->ends_at ?? $u->starts_at)->lt(Cas::dnes())) {
+                $metadata['keep_open_after_end'] = true;
+            }
+            $u->update(['status' => $ma, 'metadata' => $metadata]);
         }
     }
 

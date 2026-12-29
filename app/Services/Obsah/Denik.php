@@ -168,9 +168,9 @@ class Denik implements MaPrazdneKolekce, PoskytovatelObsahu
     }
 
     /**
-     * Milníky: `[datum, název, text, jak dávno]`.
+     * Milníky: `[datum, název, text, jak dávno, datum ISO, každý rok, soukromý]`.
      *
-     * @return list<array<int, string>>
+     * @return list<array<int, string|bool>>
      */
     private function milniky(GallerySpace $prostor): array
     {
@@ -188,9 +188,9 @@ class Denik implements MaPrazdneKolekce, PoskytovatelObsahu
             ->where('gallery_space_id', $prostor->id)
             ->whereNotNull('occurred_on')
             // Soukromý milník patří tomu, kdo si ho zapsal.
-            ->where(fn ($q) => $q->where('visibility', '!=', 'private')->orWhere('created_by', $ja))
+            ->where(fn ($q) => $q->where('visibility', 'shared')
+                ->when($ja !== null, fn ($mine) => $mine->orWhere('created_by', $ja)))
             ->orderByDesc('occurred_on')
-            ->limit(30)
             ->get()
             ->map(function (object $m) use ($dnes) {
                 $kdy = CarbonImmutable::parse($m->occurred_on);
@@ -206,6 +206,7 @@ class Denik implements MaPrazdneKolekce, PoskytovatelObsahu
                     // Datum strojově — obrazovka Milníky z něj počítá nejbližší výročí.
                     $kdy->toDateString(),
                     (bool) ($m->remind_annually ?? true),
+                    $m->visibility === 'private',
                 ];
             })
             ->values()

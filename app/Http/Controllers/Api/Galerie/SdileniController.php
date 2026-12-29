@@ -69,7 +69,7 @@ class SdileniController extends Controller
             $odkaz->mediaItems()->attach($polozky);
         }
 
-        AuditLog::record('share.create', $odkaz, ['token' => $odkaz->token, 'target_type' => $odkaz->target_type]);
+        AuditLog::record('share.create', $odkaz, ['target_type' => $odkaz->target_type]);
 
         return $this->odpoved($prostor, 'Odkaz vytvořen.', $odkaz);
     }
@@ -126,7 +126,7 @@ class SdileniController extends Controller
 
         $radek->update($zmeny);
 
-        AuditLog::record('share.update', $radek, ['token' => $radek->token]);
+        AuditLog::record('share.update', $radek);
 
         return $this->odpoved($prostor, 'Nastavení sdílení uloženo.', $radek);
     }
@@ -154,7 +154,7 @@ class SdileniController extends Controller
 
         $radek->update(['expires_at' => $od->addDays(30), 'is_active' => true]);
 
-        AuditLog::record('share.extend', $radek, ['token' => $radek->token]);
+        AuditLog::record('share.extend', $radek);
 
         return response()->json([
             'ok' => true,
@@ -169,7 +169,7 @@ class SdileniController extends Controller
         $prostor = GallerySpace::findOrFail($this->parId($request));
         $radek = $this->najdi($prostor, $odkaz);
 
-        AuditLog::record('share.revoke', $radek, ['token' => $radek->token]);
+        AuditLog::record('share.revoke', $radek);
         $radek->delete();
 
         return $this->odpoved($prostor, 'Odkaz zneplatněn.');

@@ -82,7 +82,7 @@ class PrototypController extends Controller
             ->header('Content-Type', 'text/html; charset=utf-8')
             // Dokument se mění s každým nasazením a nese v sobě token proti CSRF.
             // Uložit ho do sdílené cache by znamenalo poslat cizí token cizímu
-            // člověku; service worker si ho drží sám a jen jako zálohu pro offline.
+            // člověku. Worker při výpadku podává jen veřejnou offline.html.
             ->header('Cache-Control', 'private, no-cache, must-revalidate')
             ->header('Vary', 'Accept-Encoding, User-Agent')
             /*
@@ -247,19 +247,9 @@ class PrototypController extends Controller
     }
 
     /**
-     * Worker ze ZIPu počítá se statickým hostem, kde je aplikace soubor.
-     *
-     * Po kliknutí na upozornění otevírá `Galerie mobil aplikace.dc.html` a
-     * otevřené okno hledá podle „Galerie" v adrese. Na serveru je aplikace na
-     * `/`, takže by upozornění otevřelo neexistující adresu a už otevřené okno
-     * by nenašlo nikdy. Opravuje se to **při odeslání**, aby soubor v repozitáři
-     * zůstal takový, jaký přišel, a další verze prototypu se dala jen přepsat.
-     *
-     * `d.route || d.url` je tu proto, že odesílání upozornění v aplikaci posílá
-     * cíl pod klíčem `url`; worker prototypu čte `route`.
-     *
-     * Zbylé dvě náhrady řeší dvě věci, na kterých se aplikace umí zaseknout
-     * natrvalo. Obě jsou u svého kódu popsané.
+     * Jen rozdílné adresy pro oznámení ze serveru a ze statického prototypu.
+     * Pravidla pro soukromá data jsou přímo v workeru. Nahrazovat je podle
+     * jednotlivých řádků by po změně formátování nechalo běžet staré chování.
      */
     private function naServeru(string $worker): string
     {
@@ -267,159 +257,6 @@ class PrototypController extends Controller
             "const target = 'Galerie%20mobil%20aplikace.dc.html' + (route ? '#' + route : '');" => "const target = '/' + (route ? '#' + route : '');",
             "if (c.url.indexOf('Galerie') >= 0) {" => 'if (c.url.indexOf(self.registration.scope) === 0) {',
             'data: { route: d.route || null },' => 'data: { route: d.route || d.url || null },',
-
-            /*
-             * Skořápka se obnoví při každém probuzení workera, ne jen při změně
-             * názvu paměti.
-             *
-             * Ukládala se jednou při instalaci a pak se z ní jen četlo. Když
-             * nasazení změnilo jen náhradní obrazovku, název paměti zůstal
-             * stejný a v prohlížeči zůstala kopie z doby, kdy se aplikace
-             * jmenovala jinak — „Maki čeká na připojení". Vymazat ji nešlo
-             * odnikud z aplikace.
-             */
-            '    await self.clients.claim();' => <<<'JS'
-    // Skořápka znovu ze sítě: soubor, který se mezitím změnil, by v paměti
-    // zůstal až do přejmenování paměti — a náhradní obrazovka se starým jménem
-    // aplikace tam takhle přežila přes nasazení, které ji přejmenovalo.
-    const shell = await caches.open(SHELL);
-    await Promise.all(SHELL_FILES.map(f => shell.add(new Request(f, { cache: 'reload' })).catch(() => {})));
-    await self.clients.claim();
-JS,
-
-            /*
-             * Náhradní obrazovka až po druhém pokusu.
-             *
-             * Navigace se stahuje jako `fetch(req, { cache: 'no-store' })`, což
-             * je požadavek se změněným nastavením — a takový se v některých
-             * prohlížečích chová jinak než ten původní. Když selže, není to
-             * ještě důkaz, že aplikace nemá signál: prostý požadavek na tutéž
-             * adresu klidně projde. Bez tohohle druhého pokusu se dvojice
-             * dívala na „bez signálu" u zapnutého připojení a nemohla se dostat
-             * dovnitř ani po obnovení stránky.
-             */
-            "        if (req.mode === 'navigate') {\n          const off = await caches.match('offline.html');" => <<<'JS'
-        if (req.mode === 'navigate') {
-          // Druhý pokus prostým požadavkem — teprve pak je „bez signálu" pravda.
-          try {
-            const znovu = await fetch(url.href, { credentials: 'same-origin' });
-            if (znovu && znovu.ok) {
-              const c = await caches.open(SHELL);
-              c.put(bare, znovu.clone());
-              return znovu;
-            }
-          } catch (e2) {}
-
-          const off = await caches.match('offline.html');
-JS,
-
-            /*
-             * Soubory jdou kolem workera.
-             *
-             * Worker bral každý požadavek pod `/api/` jako data a ukládal jeho
-             * kopii do paměti — i náhledy, originály a nahrávky. Podepsané adresy
-             * náhledů se mění každý den, takže paměť rostla o celou mřížku denně
-             * a nikdy se nečistila; na telefonu tak aplikace po čase narazila na
-             * limit úložiště. Prohlížeč si soubory drží sám podle `Cache-Control`
-             * (náhled den), worker do toho nemá co mluvit.
-             */
-            /*
-             * Čerstvá kopie se hned znovu nestahuje.
-             *
-             * Prototyp si po startu žádá tentýž dokument podruhé. Navigace ho
-             * před chvílí uložila do paměti, jenže dokument nese `Vary:
-             * User-Agent` a dotaz z běhového prostředí se s uloženým požadavkem
-             * v hlavičkách nepotkal — paměť pokaždé minula a každé otevření
-             * aplikace znamenalo dva plné dokumenty ze serveru. Paměť workera
-             * patří jednomu prohlížeči, takže `Vary` tu nemá co rozlišovat.
-             *
-             * Kopie mladší minuty se na pozadí neobnovuje; při rozjetých
-             * hodinách (záporné nebo velké stáří) platí to, co dřív.
-             */
-            /*
-             * „Zbytek" jen pro statické soubory.
-             *
-             * Paměť napřed (a s `ignoreSearch`) brala každý požadavek, který
-             * nebyl navigace ani `/api/`: sdílenou stránku `/s/…` a její fotky,
-             * stahování z odkazu i stránky starého rozhraní (Inertia). Zneplatněný
-             * odkaz tak v prohlížeči dvojice dál ukazoval fotky z paměti a staré
-             * rozhraní dostávalo o krok starší data.
-             */
-            "  // Zbytek (ikony, manifest, fonty, design systém): nejdřív z paměti.\n  e.respondWith((async () => {" => <<<'JS'
-  // Zbytek (ikony, manifest, fonty, design systém): nejdřív z paměti.
-  // Jen statické soubory — sdílená stránka, stahování a staré rozhraní jdou kolem workera.
-  if (/^\/s\//.test(url.pathname) || req.headers.get('X-Inertia')
-    || !/(\.(png|jpe?g|gif|svg|webp|avif|ico|woff2?|ttf|otf|css|js|mjs|webmanifest)$|^\/(_ds|build|icons|fonts)\/)/i.test(url.pathname)) return;
-  e.respondWith((async () => {
-JS,
-
-            "    const hit = await caches.match(req, { ignoreSearch: true });\n    if (hit) {\n      fetch(req).then(r => { if (r.ok) caches.open(SHELL).then(c => c.put(req, r)); }).catch(() => {});\n      return hit;\n    }" => <<<'JS'
-    const hit = await caches.match(req, { ignoreSearch: true, ignoreVary: true });
-    if (hit) {
-      const stari = Date.now() - Date.parse(hit.headers.get('Date') || '');
-      if (!(stari >= 0 && stari < 60000)) {
-        fetch(req).then(r => { if (r.ok) caches.open(SHELL).then(c => c.put(req, r)); }).catch(() => {});
-      }
-      return hit;
-    }
-JS,
-
-            /*
-             * Fronta zápisů se tu už nepřepisuje.
-             *
-             * Náhrada dosazovala do **každého** zápisu ve frontě token toho,
-             * kdo byl zrovna přihlášený — a co napsal jeden bez signálu, po
-             * odhlášení odešlo pod druhým. Fronta teď rozlišuje autora zápisu
-             * a slučuje zápisy téže adresy; to je víc než pár řádků k náhradě,
-             * takže to stojí přímo v `sw.js` (dokumenty se dnes upravují přímo).
-             */
-
-            /*
-             * Kopie dat jen z úspěšné odpovědi — a po odhlášení žádná.
-             *
-             * Worker ukládal každou odpověď API, i 401: poslední dobrou kopii tak
-             * přepsal chybou a bez signálu aplikace nenaběhla. A naopak — po
-             * odvolání zařízení (ztracený telefon) v paměti zůstala data dvojice
-             * a bez signálu se podávala dál. 401 znamená, že v tomhle prohlížeči
-             * nikdo přihlášený není; 403 ne (partner ho dostává běžně).
-             */
-            "        const r = await fetch(req);\n        const c = await caches.open(DATA);\n        c.put(req, r.clone());\n        return r;" => <<<'JS'
-        const r = await fetch(req);
-        if (r.ok) {
-          const c = await caches.open(DATA);
-          c.put(req, r.clone());
-        } else if (r.status === 401) {
-          await caches.delete(DATA);
-        }
-        return r;
-JS,
-
-            /*
-             * Do paměti jen to, co offline režim doopravdy potřebuje.
-             *
-             * Worker ukládal kopii **každé** úspěšné odpovědi pod `/api/` — i ZIP
-             * archivu celého alba (`GalerieApi.download('alba/{id}/archiv')`),
-             * dokumentů, avatarů a dalších binárních adres. Zůstávaly v paměti
-             * do odhlášení nebo nasazení a s každým stažením rostly o desítky
-             * megabajtů, které offline režim nikdy nečte.
-             *
-             * Vyjmenovat, co se ukládat **nemá**, by šlo jen dokola — binárních
-             * adres pod `/api/` přibývá (dokumenty, avatary, exporty, ics,
-             * stahování rezervací, ZIP alba i knihy…) a nová by mezerou v seznamu
-             * snadno proklouzla. Bezpečnější je vyjmenovat naopak to málo, co
-             * offline aplikace čte: stav dvojice, jeho skupiny a mechanismy.
-             */
-            "  // Data z API: nejdřív síť, kopie do paměti; offline se podá poslední známý stav.\n  if (url.pathname.indexOf('/api/') >= 0) {" => <<<'JS'
-  // Soubory (náhledy, originály, obrázky z chatu, nahrávky) nechat prohlížeči a jeho HTTP paměti.
-  if (/\/api\/(media|chat)\/[^/]+\/(thumb|raw|nahled|obrazek|video)$|\/api\/v1\/voice-notes\/[^/]+\/stream$|^\/files\//.test(url.pathname)) return;
-  // Do paměti jen povolený seznam datových adres — zbytek pod /api/ (ZIP archiv
-  // alba, dokumenty, avatary, exporty, streamy, stahování…) jde vždycky přímo
-  // do sítě a workerova paměť ho nikdy nedrží. `admin` a `storage` načítá
-  // hlavička při startu; bez kopie by offline panel spadl na čísla z ukázky.
-  if (!/^\/api\/(state|data(\/[^/]+)?|mechanisms|admin|storage)$/.test(url.pathname)) return;
-  // Data z API: nejdřív síť, kopie do paměti; offline se podá poslední známý stav.
-  if (url.pathname.indexOf('/api/') >= 0) {
-JS,
         ]);
     }
 

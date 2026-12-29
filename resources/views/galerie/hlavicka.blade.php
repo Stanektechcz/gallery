@@ -555,6 +555,7 @@
   }
 
   function nacti() {
+    var session = authGeneration;
     /*
      * Dvě věci najednou: administrace a čísla postranního panelu.
      *
@@ -562,10 +563,10 @@
      * pro vlastníka a správce. Kdyby se čekalo na obojí, panel by se u hosta
      * nenačetl nikdy — proto se výsledky vyhodnocují zvlášť.
      */
-    var admin = fetch('/api/admin', { headers: hlavicky(), credentials: 'same-origin' })
+    var admin = fetch('/api/admin', { headers: hlavicky(), credentials: 'same-origin', cache: 'no-cache' })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (b) {
-        if (! b || ! b.data) return false;
+        if (session !== authGeneration || ! b || ! b.data) return false;
         zeServeru = b.data;
         return true;
       })
@@ -573,10 +574,10 @@
       // by vypadala jako rozbitá aplikace.
       .catch(function () { return false; });
 
-    var panel = fetch('/api/storage', { headers: hlavicky(), credentials: 'same-origin' })
+    var panel = fetch('/api/storage', { headers: hlavicky(), credentials: 'same-origin', cache: 'no-cache' })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (b) {
-        if (! b || ! b.data) return false;
+        if (session !== authGeneration || ! b || ! b.data) return false;
         // Do proměnné, ne na objekt: `galerie-data.js` se načítá znovu a nový
         // objekt by čísla shodil.
         uloziste = b.data;
@@ -635,10 +636,11 @@
    * se v knihovně ukázaly až za půl minuty nebo po obnovení stránky.
    */
   function nactiSkupinu(jmeno, cerstve) {
+    var session = authGeneration;
     window.GalerieNacita++;
     return fetch('/api/data/' + jmeno, { headers: hlavicky(), credentials: 'same-origin', cache: cerstve ? 'no-cache' : 'default' })
         .then(function (r) { return r.ok ? r.json() : null; })
-        .then(navlecSkupinu)
+        .then(function (b) { return session === authGeneration && navlecSkupinu(b); })
       .catch(function () { return false; })
       .then(hotovaSkupina);
   }
@@ -669,6 +671,7 @@
    * nikdy nešetřila nic, co by stálo za zastaralý obsah.
    */
   function nactiDavku(jmena) {
+    var session = authGeneration;
     window.GalerieNacita++;
     return fetch('/api/data?skupiny=' + jmena.join(','), { headers: hlavicky(), credentials: 'same-origin', cache: 'no-cache' })
       .then(function (r) {
@@ -676,12 +679,12 @@
         return r.ok ? r.json() : null;
       })
       .then(function (b) {
-        if (! b || ! b.skupiny) return false;
+        if (session !== authGeneration || ! b || ! b.skupiny) return false;
         return jmena.map(function (jmeno) { return b.skupiny[jmeno] ? navlecSkupinu(b.skupiny[jmeno]) : false; })
           .some(function (ok) { return ok; });
       })
       .catch(function (e) {
-        if (e && e.message === 'bez dávky') return Promise.all(jmena.map(function (j) { return nactiSkupinu(j, true); }));
+        if (session === authGeneration && e && e.message === 'bez dávky') return Promise.all(jmena.map(function (j) { return nactiSkupinu(j, true); }));
         return false;
       })
       .then(hotovaSkupina);
@@ -877,12 +880,17 @@
   var hotovo = false;
   var bezi = false;
   var pokusu = 0;
+  var authGeneration = 0;
 
   function zkus() {
     if (hotovo || bezi || pokusu > 12) return;
+    var session = authGeneration;
     bezi = true;
     pokusu++;
-    nacti().then(function (ok) { bezi = false; hotovo = ok; naposledy = Date.now(); });
+    nacti().then(function (ok) {
+      if (session !== authGeneration) return;
+      bezi = false; hotovo = ok; naposledy = Date.now();
+    });
   }
 
   /*
@@ -906,12 +914,14 @@
     if (typeof window.GalerieMuzeObnovit === 'function' && ! window.GalerieMuzeObnovit()) return;
 
     naposledy = Date.now();
+    var session = authGeneration;
     bezi = true;
     nacti().then(function () {
+      if (session !== authGeneration) return;
       bezi = false;
       // Kopie seznamů z odpovědí na zápis by nová data zastínily.
       if (typeof window.GalerieDataObnovena === 'function') window.GalerieDataObnovena();
-    }, function () { bezi = false; });
+    }, function () { if (session === authGeneration) bezi = false; });
   }
 
   setInterval(function () {
@@ -928,16 +938,41 @@
   document.addEventListener('DOMContentLoaded', zkus);
 
   var token = window.GALERIE_API_TOKEN || null;
+
+  // Keep the existing collection references held by both layouts, but discard
+  // the previous account's contents before the new requests can finish.
+  function resetSession() {
+    authGeneration++;
+    clearTimeout(cekaObnova);
+    hotovo = false; bezi = false; pokusu = 0;
+    zeServeru = null; uloziste = null;
+    Object.keys(obsah).forEach(function (k) {
+      var empty = DATA_PRAZDNE[k];
+      if (!empty || typeof empty !== 'object') empty = Array.isArray(obsah[k]) ? [] : {};
+      navlec(window.GalerieData, k, empty, true);
+    });
+    Object.keys(mobil).forEach(function (k) {
+      var empty = (DATA_PRAZDNE.MOBIL || {})[k];
+      if (!empty || typeof empty !== 'object') empty = Array.isArray(mobil[k]) ? [] : {};
+      navlec(window.GalerieMobil, k, empty, true);
+    });
+    obsah = {}; mobil = {}; uplne = {};
+    window.GalerieMechZeServeru = null;
+    window.GalerieMechVyprazdni();
+  }
+
   try {
     Object.defineProperty(window, 'GALERIE_API_TOKEN', {
       configurable: true,
       get: function () { return token; },
       set: function (v) {
+        if (token !== v || !v) resetSession();
         token = v;
         if (! v) return;
-        hotovo = false; pokusu = 0; setTimeout(zkus, 0);
+        var session = authGeneration;
+        setTimeout(function () { if (session === authGeneration) zkus(); }, 0);
         // Zápisy, které čekaly na přihlášení (i otiskem, mimo `signIn`), odejdou hned.
-        setTimeout(function () { if (window.GalerieApi && window.GalerieApi.flush) window.GalerieApi.flush(); }, 0);
+        setTimeout(function () { if (session === authGeneration && window.GalerieApi && window.GalerieApi.flush) window.GalerieApi.flush(); }, 0);
       }
     });
   } catch (e) {}

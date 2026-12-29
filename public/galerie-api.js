@@ -58,6 +58,16 @@
   var lastError = null;
   var queuedBySw = false;
   var bc = null;
+  var authGeneration = 0;
+
+  // A request can outlive logout, including a cookie session with no bearer token.
+  function currentSession() {
+    var started = authGeneration;
+    var token = window.GALERIE_API_TOKEN || null;
+    return function () {
+      return !odhlasuji && started === authGeneration && token === (window.GALERIE_API_TOKEN || null);
+    };
+  }
 
   /*
    * Čekající zápis přežije zavření okna.
@@ -77,6 +87,12 @@
     try {
       var raw = JSON.parse(localStorage.getItem(LS));
       if (raw && typeof raw === 'object') {
+        if (mode === 'http') {
+          var owner = window.GALERIE_API_TOKEN ? localStorage.getItem('galerie.ucet') : (window.GALERIE_USER || {}).id;
+          var savedOwner = raw.owner || raw.pendingUcet || localStorage.getItem('galerie.ucet');
+          if (!owner || String(owner) !== String(savedOwner)) return {};
+          if (kdo && String(owner) !== kdo) return {};
+        }
         rev = raw.rev || 0;
         var cekal = raw.pending && typeof raw.pending === 'object' ? raw.pending : null;
         var stari = raw.pendingAt ? Date.now() - raw.pendingAt : 0;
@@ -106,6 +122,7 @@
 
   function writeLocal() {
     try {
+      if (mode === 'http' && (!kdoTed() || odhlasuji)) return;
       var ulozit = data;
 
       if (Object.keys(docasne).length) {
@@ -116,6 +133,7 @@
       var ceka = Object.keys(pending).length > 0;
 
       localStorage.setItem(LS, JSON.stringify({
+        owner: kdoTed() || undefined,
         data: ulozit, rev: rev, updated_at: new Date().toISOString(),
         pending: ceka ? pending : undefined,
         pendingAt: ceka ? Date.now() : undefined,
@@ -123,8 +141,6 @@
       }));
     } catch (e) {}
   }
-  data = readLocal();
-
   /*
    * Čí je čekající zápis.
    *
@@ -141,9 +157,10 @@
    */
   var kdo = null;
   try { kdo = localStorage.getItem('galerie.ucet') || null; } catch (e) {}
-  if (!kdo && !window.GALERIE_API_TOKEN && window.GALERIE_USER && window.GALERIE_USER.id != null) kdo = String(window.GALERIE_USER.id);
+  if (!window.GALERIE_API_TOKEN) kdo = window.GALERIE_USER && window.GALERIE_USER.id != null ? String(window.GALERIE_USER.id) : null;
   var kdoToken = window.GALERIE_API_TOKEN || null;
   var overenyToken; // na který token se karta už ptala — podruhé rozhodne až server
+  data = readLocal();
 
   function tokenBezUctu() { return (window.GALERIE_API_TOKEN || null) !== kdoToken; }
   function kdoTed() { return tokenBezUctu() ? null : kdo; }
@@ -324,8 +341,11 @@
     var changed = false;
     Object.keys(patch || {}).forEach(function (k) {
       if (ROZDIL.indexOf(k) >= 0) return;
-      if (JSON.stringify(data[k]) === JSON.stringify(patch[k])) return;
-      data[k] = patch[k];
+      // V HTTP režimu přijde jen změna konkrétních událostí.
+      var value = k === 'evDoneMap' && mode === 'http'
+        ? Object.assign({}, data[k], patch[k]) : patch[k];
+      if (JSON.stringify(data[k]) === JSON.stringify(value)) return;
+      data[k] = value;
       changed = true;
     });
     return changed;
@@ -403,7 +423,7 @@
     if (!Object.keys(pending).length) pendingUcet = zapsal || pendingUcet;
     else if (zapsal && pendingUcet && zapsal !== pendingUcet) return;
     Object.keys(patch).forEach(function (k) {
-      if ((k === '__odebrane' || k === '__zmenene' || k === 'xRows') && pending[k] && typeof pending[k] === 'object' && patch[k] && typeof patch[k] === 'object') {
+      if ((k === '__odebrane' || k === '__zmenene' || k === 'xRows' || k === 'evDoneMap') && pending[k] && typeof pending[k] === 'object' && patch[k] && typeof patch[k] === 'object') {
         pending[k] = Object.assign({}, patch[k], pending[k]);
         return;
       }
@@ -413,10 +433,12 @@
   }
   function odhlaseno(stav, zprava) {
     window.GALERIE_API_TOKEN = null;
+    window.GALERIE_USER = null;
     odmitnutyToken = null;
     kdo = null; kdoToken = null;
     try { localStorage.removeItem('galerie.token'); localStorage.removeItem('galerie.ucet'); } catch (e) {}
     zahodKopieDat();
+    data = {}; rev = 0;
     ohlas('galerie-odhlaseno', { status: stav, zprava: zprava || '' });
     notify();
   }
@@ -431,6 +453,13 @@
    * i frontu workera (`signOut`).
    */
   function zahodKopieDat() {
+    authGeneration++;
+    docasne = {}; lastSync = null;
+    try {
+      if (navigator.serviceWorker && navigator.serviceWorker.controller) {
+        navigator.serviceWorker.controller.postMessage({ type: 'galerie-clear-data' });
+      }
+    } catch (e) {}
     try { localStorage.removeItem(LS); } catch (e) {}
     try {
       if (window.caches && caches.keys) {
@@ -589,8 +618,10 @@
 
     inflight = true;
     var sTokenem = !!window.GALERIE_API_TOKEN;
+    var stillCurrent = currentSession();
     fetch(base + '/state', { method: 'PATCH', headers: headers(), credentials: 'same-origin', body: teloZapisu(patch, zapsal) })
       .then(function (r) {
+        if (!stillCurrent()) return null;
         if (r.status === 401 || r.status === 403) {
           return r.json().catch(function () { return {}; }).then(function (b) {
             throw Object.assign(new Error('HTTP ' + r.status), { status: r.status, zprava: (b && b.message) || '' });
@@ -604,6 +635,7 @@
         // řekne — obrazovka, která se sama vrátí o krok zpět a mlčí,
         // je horší než střet.
         if (r.status === 409) return r.json().then(function (b) {
+          if (!stillCurrent()) return null;
           data = b.data || data; rev = b.rev || rev;
           writeLocal(); notify(); ohlasStret(b.strety || Object.keys(patch));
           return null;
@@ -615,6 +647,7 @@
         return r.json();
       })
       .then(function (b) {
+        if (!stillCurrent()) return;
         prodleva = 0;
         if (poJednom) {
           if (Object.keys(pending).length) schedule(300); else poJednom = false;
@@ -651,6 +684,7 @@
         lastSync = new Date(); lastError = null;
       })
       .catch(function (e) {
+        if (!stillCurrent()) return;
         var stav = e && e.status;
         lastError = String(e && e.message || e);
 
@@ -702,7 +736,18 @@
     bc.onmessage = function () { var next = readLocal(); data = next; notify(); };
   } catch (e) {}
   window.addEventListener('storage', function (e) {
+    // A login change in another tab must not silently switch this tab's private content.
+    if (mode === 'http' && e.key === 'galerie.token' && e.oldValue && e.oldValue === window.GALERIE_API_TOKEN && e.newValue !== e.oldValue) {
+      authGeneration++;
+      window.GALERIE_API_TOKEN = null; window.GALERIE_USER = null;
+      kdo = null; kdoToken = null; odmitnutyToken = null;
+      data = {}; rev = 0; docasne = {}; lastSync = null;
+      ohlas('galerie-odhlaseno', { status: 0, zprava: '', vyslovne: true });
+      notify();
+      return;
+    }
     if (e.key !== LS) return;
+    if (mode === 'http' && !kdoTed()) return;
     data = readLocal(); notify();
   });
   // Nedoručený patch se zkusí poslat ještě při zavírání karty.
@@ -781,15 +826,18 @@
 
     // Autoritativní stav ze serveru (v local režimu jen lokální kopie).
     load: function () {
-      if (mode === 'local') return Promise.resolve(snapshot());
+      if (mode === 'local' || odhlasuji) return Promise.resolve(snapshot());
       var sTokenem = !!window.GALERIE_API_TOKEN;
       var tokenCteni = window.GALERIE_API_TOKEN || null;
+      var stillCurrent = currentSession();
       return fetch(base + '/state', { headers: headers(), credentials: 'same-origin' })
         .then(function (r) {
+          if (!stillCurrent()) return null;
           // Uložený token už neplatí (90 dní bez použití, odebraný přístup).
           // Bez tokenu je 401 jen zamčená obrazovka, žádné „přihlášení skončilo".
           if ((r.status === 401 || r.status === 403) && sTokenem) {
             return r.json().catch(function () { return {}; }).then(function (b) {
+              if (!stillCurrent()) return null;
               odhlaseno(r.status, b && b.message);
               throw new Error('HTTP ' + r.status);
             });
@@ -798,6 +846,7 @@
           return r.json();
         })
         .then(function (b) {
+          if (!b || !stillCurrent()) return snapshot();
           // Čí je token, dřív než se na stav položí čekající zápis — cizí se zahodí.
           if ((window.GALERIE_API_TOKEN || null) === tokenCteni) prevezmiUcet(b.ucet);
           data = b.data || {}; rev = b.rev || 0;
@@ -813,7 +862,7 @@
           writeLocal(); lastSync = new Date(); notify();
           return snapshot();
         })
-        .catch(function (e) { lastError = String(e && e.message || e); return snapshot(); });
+        .catch(function (e) { if (stillCurrent()) lastError = String(e && e.message || e); return snapshot(); });
     },
 
     // Zápis. Slučuje se lokálně hned, odesílá se s prodlevou (450 ms) v jednom PATCHi.
@@ -846,7 +895,7 @@
          * a druhý zápis v téže vteřině (`{ xRows: { gifts } }`) přepsal celé
          * `xRows` — nákup z rychlého zápisu se na server nikdy nedostal.
          */
-        if (k === 'xRows' && pending[k] && typeof pending[k] === 'object' && patch[k] && typeof patch[k] === 'object') {
+        if ((k === 'xRows' || k === 'evDoneMap') && pending[k] && typeof pending[k] === 'object' && patch[k] && typeof patch[k] === 'object') {
           pending[k] = Object.assign({}, pending[k], patch[k]);
           return;
         }
@@ -921,7 +970,9 @@
             // Odpověď na přihlášení stav dvojice nenese — po přepnutí účtu se
             // proto hned načte znovu, ať odběratelé nevykreslí prázdno ani
             // zbytek toho předchozího.
+            var firstLogin = !kdo;
             if (b.user && prevezmiUcet(b.user.id)) self.load();
+            else if (b.user && firstLogin) self.load();
             if (Object.keys(pending).length) schedule(450);
           }
           return b;
@@ -956,10 +1007,12 @@
         .catch(function () { return null; })
         .then(function (odpoved) {
           window.GALERIE_API_TOKEN = null;
+          window.GALERIE_USER = null;
           try { localStorage.removeItem('galerie.token'); localStorage.removeItem('galerie.ucet'); } catch (e) {}
           pending = {}; pendingUcet = null; poJednom = false; odmitnutyToken = undefined;
           kdo = null; kdoToken = null;
           zahodKopieDat();
+          data = {}; rev = 0;
           zahodFrontuWorkera();
           odhlasuji = false;
           // Aplikace ukáže přihlášení — tutéž obrazovku jako po prošlém tokenu.
@@ -1315,11 +1368,13 @@
     // null, takže se volající pozná, že backend není, a použije vlastní cestu.
     post: function (path, body) {
       if (mode !== 'http') return Promise.resolve(null);
+      var stillCurrent = currentSession();
       return fetch(base + '/' + path, {
         method: 'POST', headers: headers(), credentials: 'same-origin',
         body: JSON.stringify(body || {})
       }).then(function (r) {
         return r.json().then(function (b) {
+          if (!stillCurrent()) throw new Error('Přihlášení se mezitím změnilo.');
           if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { body: b, status: r.status });
           return b;
         });
@@ -1394,11 +1449,13 @@
     // jen jiná metoda — server podle ní pozná změnu od založení.
     patch: function (path, body) {
       if (mode !== 'http') return Promise.resolve(null);
+      var stillCurrent = currentSession();
       return fetch(base + '/' + path, {
         method: 'PATCH', headers: headers(), credentials: 'same-origin',
         body: JSON.stringify(body || {})
       }).then(function (r) {
         return r.json().then(function (b) {
+          if (!stillCurrent()) throw new Error('Přihlášení se mezitím změnilo.');
           if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { body: b, status: r.status });
           return b;
         });
@@ -1408,11 +1465,13 @@
     // Náhrada celé věci (změna hesla) — `PUT` jako v API účtu.
     put: function (path, body) {
       if (mode !== 'http') return Promise.resolve(null);
+      var stillCurrent = currentSession();
       return fetch(base + '/' + path, {
         method: 'PUT', headers: headers(), credentials: 'same-origin',
         body: JSON.stringify(body || {})
       }).then(function (r) {
         return r.json().then(function (b) {
+          if (!stillCurrent()) throw new Error('Přihlášení se mezitím změnilo.');
           if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { body: b, status: r.status });
           return b;
         });
@@ -1536,10 +1595,12 @@
     // Čtení jedné věci ze serveru (komentáře u fotky…). V lokálním režimu null.
     get: function (path) {
       if (mode !== 'http') return Promise.resolve(null);
+      var stillCurrent = currentSession();
       return fetch(base + '/' + path, {
         headers: headers(), credentials: 'same-origin', cache: 'no-cache'
       }).then(function (r) {
         return r.json().then(function (b) {
+          if (!stillCurrent()) throw new Error('Přihlášení se mezitím změnilo.');
           if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { body: b, status: r.status });
           return b;
         });
@@ -1551,11 +1612,13 @@
     // Volitelné tělo (třeba heslo k vypnutí ověření) — nikdy do adresy, ta končí v lozích.
     del: function (path, body) {
       if (mode !== 'http') return Promise.resolve(null);
+      var stillCurrent = currentSession();
       return fetch(base + '/' + path, {
         method: 'DELETE', headers: headers(), credentials: 'same-origin',
         body: body ? JSON.stringify(body) : undefined
       }).then(function (r) {
         return r.json().then(function (b) {
+          if (!stillCurrent()) throw new Error('Přihlášení se mezitím změnilo.');
           if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { body: b, status: r.status });
           return b;
         });
@@ -1566,10 +1629,11 @@
     // nevygeneroval, zůstane v platnosti window.GalerieMech ze souboru.
     mechanisms: function () {
       if (mode !== 'http') return Promise.resolve(null);
+      var stillCurrent = currentSession();
       return fetch(base + '/mechanisms', { headers: headers(), credentials: 'same-origin' })
         .then(function (r) { if (!r.ok) return null; return r.json(); })
         .then(function (b) {
-          if (!b || !b.data) return null;
+          if (!b || !b.data || !stillCurrent()) return null;
           // Hlavička si serverovou verzi pamatuje a navlékne ji znovu, kdyby
           // runtime později spustil `galerie-mechanismy.js` s ukázkou.
           window.GalerieMechZeServeru = b.data;

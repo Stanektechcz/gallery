@@ -121,7 +121,7 @@ class ShareController extends Controller
             $link->mediaItems()->attach($validMediaIds);
         }
 
-        AuditLog::record('share.create', $link, ['token' => $link->token, 'target_type' => $link->target_type]);
+        AuditLog::record('share.create', $link, ['target_type' => $link->target_type]);
 
         return response()->json([
             'id' => $link->id,
